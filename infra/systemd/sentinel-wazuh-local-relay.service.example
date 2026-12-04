@@ -1,19 +1,20 @@
 [Unit]
-Description=Sentinel TLS-passthrough relay to native Wazuh Indexer
-After=network-online.target docker.service
-Wants=network-online.target
+Description=Sentinel TLS-pass-through Unix socket relays to native Wazuh services
+After=network.target
 
 [Service]
 Type=simple
-User=nobody
-Group=nogroup
-WorkingDirectory=/
-ExecStart=/usr/bin/socat TCP4-LISTEN:19200,bind=@WAZUH_RELAY_GATEWAY@,reuseaddr,fork,max-children=32,backlog=32,range=@WAZUH_RELAY_API_IP@/32 TCP4:127.0.0.1:9200
+User=sentinel-wazuh-relay
+Group=sentinel-wazuh-relay
+RuntimeDirectory=sentinel-wazuh-relay
+RuntimeDirectoryMode=0750
+UMask=0007
+Environment=SENTINEL_WAZUH_RELAY_SOCKET_DIR=/run/sentinel-wazuh-relay
+ExecStart=/usr/bin/python3 /usr/local/libexec/sentinel_wazuh_local_relay.py
 Restart=on-failure
 RestartSec=3s
 TimeoutStopSec=10s
 TasksMax=64
-UMask=0077
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
@@ -28,7 +29,9 @@ ProtectClock=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RestrictSUIDSGID=yes
-RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1
 SystemCallArchitectures=native
 StandardOutput=null
 StandardError=journal

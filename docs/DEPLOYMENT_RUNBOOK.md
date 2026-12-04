@@ -12,7 +12,7 @@ Define credenciales distintas para cada identidad listada en `.env.example`. Boo
 2. Revisar rutas IPv4, redes Docker, Tailscale, listeners, capacidad, disco y firewall en modo sólo lectura antes de escoger relay IPAM.
 3. Confirmar Docker/Compose aprobados, permisos de la cuenta operativa y ventana de mantenimiento.
 4. Preservar Wazuh nativo; Indexer debe continuar enlazado a `127.0.0.1:9200`.
-5. Preparar CA/certificado API y SAN `api.sentinel.internal` + IP `127.0.0.1`. Instalar CA en trust del host para el upstream Tailscale Serve y montarla RO dentro de Next.js/API. La clave debe ser legible por UID/GID 10001 del API, sin abrir permisos ampliamente.
+5. Inspeccionar el certificado Sentinel vigente. Debe validar SAN IP `127.0.0.1` para healthcheck/Tailscale Serve y el IP fijo de API en `web_api` para Next.js. Montar CA RO y clave legible por UID 10001. El estado actual del certificado no está confirmado; detenerse si SAN/cadena no coinciden.
 
 ## 2. Instalación y secretos
 
@@ -23,7 +23,7 @@ install -m 600 .env.example .env
 sudoedit .env
 ```
 
-Completar credenciales únicas de PostgreSQL, ClickHouse, Wazuh API/Indexer, rutas de CA y paths host de la clave/cert API. Sustituir todo `REPLACE_*`; no imprimir `.env` ni guardar secretos en argumentos o shell history. Mantener `APP_ENV=production` y `AUTO_CREATE_SCHEMA=false`. `.env.example` es una plantilla y sus IPAM relay son ilustrativas, no configuraciones aprobadas.
+Completar credenciales únicas de PostgreSQL, ClickHouse, Wazuh API/Indexer, rutas de CA y paths host de la clave/cert API. Sustituir todo `REPLACE_*`; no imprimir `.env` ni guardar secretos en argumentos o shell history. Mantener `APP_ENV=production` y `AUTO_CREATE_SCHEMA=false`. `.env.example` es plantilla: las IPAM internas de `web_api`, host socket directory y GID son ejemplos y no configuraciones aprobadas.
 
 La API arma PostgreSQL URL desde las variables DB. Wazuh sólo recibe identidades de lectura mínima. Certificado y clave API se montan como bind read-only; CA sólo pública. No copiar una clave privada CA al contenedor. No incluir certificados/secretos en Git o imágenes.
 
@@ -60,21 +60,19 @@ Los comandos son ejemplos de una ventana futura; no se ejecutaron en D6.5.2. Mig
 
 ## 5. Wazuh Indexer y Manager
 
-Aplicar DDL ClickHouse de forma aditiva y revisada; no recrear tablas/volúmenes. D3 continúa manual.
+Los clientes conectan localmente mediante sockets Unix y TLS passthrough; ver [D4_PREPARATION.md](D4_PREPARATION.md). Manager API usa `https://localhost:55000` y certificado SAN `localhost`; Indexer usa `https://127.0.0.1:9200` y certificado IP SAN loopback. CA pública y sockets se montan RO en API. D3 sigue manual.
 
-Confirmar la ruta privada de contenedor a Manager API `sentry.tail5cb3d8.ts.net:55000`; no cambiar listener ni abrir puerto. Si requiere relay/ruta distinta, diseñarla y aprobarla primero.
-
-Indexer debe permanecer en host loopback 9200. Sólo tras cert CA/SAN aprobado y subnet/IP auditadas, instalar el relay D4 gateway:19200 con TLS passthrough y origen API `/32`. No terminar TLS, no publicar 9200/19200 y no activar `verify=False`.
+No instales el relay hasta crear el usuario/grupo dedicados, confirmar GID, revisar permisos y verificar certificados Sentinel/Wazuh. El relay sólo reenvía a los puertos loopback existentes; no expone TCP. Manager API tiene listener wildcard según la inspección reportada; confirma el control de acceso host existente sin cambiarlo como parte de este runbook.
 
 ## 6. Inicio y comprobación de API/web
 
-El servicio FastAPI presenta sólo HTTPS en contenedor 8443 y publica `127.0.0.1:${SENTINEL_API_HOST_PORT}` (8443 por defecto). Readiness verifica TLS (CA + hostname) y consulta PostgreSQL/ClickHouse. El web runtime standalone publica `127.0.0.1:${SENTINEL_WEB_HOST_PORT}` (3000 por defecto), ejecuta como no-root y llama API sobre `web_api` con HTTPS y CA verificada.
+El servicio FastAPI presenta sólo HTTPS en contenedor 8443 y publica `127.0.0.1:${SENTINEL_API_HOST_PORT}` (8443 por defecto). Readiness verifica TLS (CA + SAN IP) y consulta PostgreSQL/ClickHouse. El web runtime standalone publica `127.0.0.1:${SENTINEL_WEB_HOST_PORT}` (3000 por defecto), ejecuta como no-root y llama API sobre `web_api` con HTTPS y CA verificada.
 
 Para prueba local desde el host:
 
 ```bash
-curl --fail --cacert ./secrets/api/ca.pem --resolve api.sentinel.internal:8443:127.0.0.1 https://api.sentinel.internal:8443/health/live
-curl --fail --cacert ./secrets/api/ca.pem --resolve api.sentinel.internal:8443:127.0.0.1 https://api.sentinel.internal:8443/health/ready
+curl --fail --cacert ./secrets/api/ca.pem https://127.0.0.1:8443/health/live
+curl --fail --cacert ./secrets/api/ca.pem https://127.0.0.1:8443/health/ready
 docker compose ps
 ```
 
@@ -108,7 +106,7 @@ Serve aún no está configurado. En una fase autorizada, el diseño previsto enr
 
 - Antes de migrar: volver a imágenes previas fijadas; conservar volúmenes y secretos.
 - Después de migrar: no ejecutar downgrade. Corregir hacia adelante o restaurar backups en servicios nuevos, verificar y planear cutover aparte.
-- Relay/TLS: seguir [D4_PREPARATION.md](D4_PREPARATION.md); quitar sólo listener/regla exacta aprobada. No tocar Wazuh/Indexer ni borrar certificados.
+- Relay/TLS: seguir [D4_PREPARATION.md](D4_PREPARATION.md); si falla, detener únicamente la unidad Sentinel y conservar sockets/certificados hasta confirmar el estado. No retirar listeners ni reglas de red, no tocar Wazuh/Indexer y no borrar certificados.
 - PostgreSQL/ClickHouse: seguir [RECOVERY.md](RECOVERY.md); no sobrescribir el origen.
 - Agente: no borrar `state_db`; eventos sin ACK y filas bloqueadas por 413 se conservan. Seguir el procedimiento de recuperación de outbox antes de reintentar.
 - Nunca usar `docker compose down -v`, borrar volúmenes o quitar reglas globales del firewall como rollback.

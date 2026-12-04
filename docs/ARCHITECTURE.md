@@ -4,7 +4,7 @@
 
 Sentinel consulta la instalación nativa del Manager mediante `apps/api/app/integrations/wazuh`. La integración se compone de cliente HTTP, gestión JWT, modelos de respuesta y servicio de casos de uso. El servicio recibe dependencias por inyección; no contiene credenciales de frontend ni persiste respuestas completas de Wazuh.
 
-El cliente requiere HTTPS, mantiene la validación TLS activa y permite una CA propia (`WAZUH_API_CA_BUNDLE`). Sólo realiza GET de lectura para datos. El POST de autenticación a `/security/user/authenticate` es el único POST y sólo obtiene JWT. El servicio limita inventario a tablas conocidas y pagina las colecciones.
+El cliente usa HTTPS mediante un socket Unix local, con URL de identidad `https://localhost:55000`; HTTPX conserva SNI/hostname `localhost`, valida el certificado autofirmado configurado como CA y no resuelve DNS para transportar la conexión. `WAZUH_API_SOCKET_PATH` apunta al socket montado en API. Sólo realiza GET de lectura para datos; el POST de autenticación obtiene el JWT. El servicio limita inventario a tablas conocidas y pagina las colecciones.
 
 Las llamadas exitosas y fallidas actualizan una fila compacta en `wazuh_integration_state`: estado, versión, timestamp de sincronización exitosa y clase de error. No se copian agentes, inventario ni vulnerabilidades a PostgreSQL/ClickHouse en D1. Se añade la revisión aditiva `20261202_0002_wazuh_state`; no se aplicó a ninguna base de datos.
 
@@ -24,19 +24,22 @@ La consulta exige rango temporal máximo configurable (31 días predeterminado),
 
 Normalización conserva el documento original en `raw_event` y asigna `null` cuando faltan campos. La coordinación y el almacenamiento están implementados en D3.
 
-### Ruta local al Indexer nativo (preparación D4)
+### Ruta local a Wazuh nativo (D4.2)
 
-```mermaid
-flowchart LR
-  API[FastAPI en Docker\nIP fija en red dedicada] -->|HTTPS :19200, TLS passthrough| R[Relay TCP en Ubuntu\nlisten solo en gateway; allowlist API /32]
-  R -->|TCP local :9200| I[Wazuh Indexer nativo\n127.0.0.1:9200]
-```
+Sentinel y Wazuh se comunican en el mismo Ubuntu. Los clientes D1/D2 configuran estas identidades HTTPS y acceden por socket Unix con `httpx.HTTPTransport(uds=...)`:
 
-El relay está preparado como plantilla systemd en `infra/systemd/sentinel-wazuh-indexer-relay.service.example`; no está instalado. Compose conecta únicamente `api` a la red `wazuh_relay`, con subnet, gateway e IP estática configurables. `extra_hosts` resuelve `WAZUH_INDEXER_TLS_NAME` al gateway y la URL Indexer usa el mismo hostname por HTTPS en `19200`. La muestra de `.env.example` es ilustrativa y debe cotejarse con las rutas, redes Docker y Tailscale reales antes de usarla.
+- Manager API: `https://localhost:55000`, certificado SAN DNS `localhost`, socket `/run/wazuh-relay/wazuh-api.sock`.
+- Indexer: `https://127.0.0.1:9200`, certificado SAN IP `127.0.0.1`, socket `/run/wazuh-relay/wazuh-indexer.sock`.
 
-El certificado actualmente conocido sólo tiene SAN IP `127.0.0.1`, por lo que no valida `wazuh-indexer.sentinel.internal`. La preparación D4 requiere que, en una futura ventana aprobada, el certificado de servicio del Indexer tenga el SAN DNS requerido y una cadena confiable por Sentinel. La renovación debe usar la CA existente autorizada, preservar SANs requeridos, verificar cadena/hostname fuera de línea y conservar copia reversible de los certificados. No se modificó el certificado actual. El bundle público de CA se monta en `/run/sentinel-ca` de solo lectura; claves privadas nunca se copian al contenedor.
+Un relay host-side transporta bytes TLS desde esos sockets a `127.0.0.1` y puertos nativos. No resuelve nombres para la conexión Wazuh, no termina TLS, no publica puertos, no usa `network_mode: host` y no recibe credenciales. El directorio host es `0750`, sockets `0660`, API se añade al GID dedicado y monta el directorio de sólo lectura. Sólo API monta los sockets. El Indexer permanece en loopback.
 
-El relay escucha sólo en el gateway Docker, limita origen a la IP `/32` de API, reenvía a `127.0.0.1:9200`, ejecuta como `nobody` y no termina TLS ni registra tráfico. No hay publicación Docker de `9200` o `19200`, ni modo host. PostgreSQL y ClickHouse no reciben variables Wazuh: Compose pasa explícitamente a cada servicio sólo su entorno requerido. La plantilla de relay y el montaje CA se prepararon localmente; no se cambió Ubuntu, firewall, Tailscale, Indexer ni Wazuh API. Ver `docs/D4_PREPARATION.md` para instalación futura, comprobaciones y rollback.
+El operador informó que ambas cadenas validan con sus identidades locales: Manager API usa su `server.crt` autofirmado como CA y SAN `localhost`; Indexer usa `root-ca.pem` y SAN IP `127.0.0.1`. Sentinel no releyó los archivos en Ubuntu. No se modifican certificados de Wazuh.
+
+La Manager API reportó listener existente `0.0.0.0:55000` y `[::]:55000`. El relay no amplía ese listener; el estado efectivo de exposición depende del firewall/rutas y queda como riesgo operativo a revisar por el administrador. Esta adaptación no cambia firewall ni Wazuh.
+
+Next.js→FastAPI ahora usa HTTPS a la IP estática de API en `web_api`; el certificado Sentinel necesita SAN IP `127.0.0.1` y la IP interna configurada. El certificado actual de Sentinel aún no fue inspeccionado, por lo que este enlace requiere validación pendiente antes del arranque. Las publicaciones host continúan en loopback; Tailscale Serve puede conservar el acceso remoto al dashboard/agentes sin ser usado para Sentinel→Wazuh.
+
+Configuración, pruebas locales y pasos pendientes del relay se detallan en `docs/D4_PREPARATION.md`.
 
 ## Sincronización a ClickHouse (ETAPA D3)
 

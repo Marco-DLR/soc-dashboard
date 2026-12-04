@@ -16,44 +16,28 @@ Los campos que contienen contraseñas o la URL con credenciales se excluyen de `
 
 `development` y `test` permiten SQLite local (`development`) o en memoria (`test`) y credenciales ClickHouse etiquetadas para pruebas cuando no se especifican otras; esos valores no son usados por `production`. Para conectar desarrollo a PostgreSQL, proporciona las variables runtime explícitas. Mantén los entornos separados y no copies credenciales de producción a pruebas.
 
-## Acceso de Sentinel a Wazuh API
+## Acceso local de Sentinel a Wazuh API e Indexer (D4.2)
 
-Configura estas variables únicamente en el entorno de backend (por ejemplo, `.env` protegido o el gestor de secretos de despliegue):
+Wazuh permanece nativo en Ubuntu. La API no utiliza Tailscale DNS para hablar con Wazuh; los HTTPS usan identidades locales transportadas por sockets Unix:
 
-| Variable | Uso |
-|---|---|
-| `WAZUH_API_URL` | Origen HTTPS del Manager; ejemplo `https://sentry.tail5cb3d8.ts.net:55000`. |
-| `WAZUH_API_USERNAME` | Usuario API de sólo lectura creado/autorizado por el administrador de Wazuh. |
-| `WAZUH_API_PASSWORD` | Secreto de ese usuario. |
-| `WAZUH_API_CA_BUNDLE` | Opcional: ruta dentro del contenedor/host a un bundle CA que confíe en el certificado del Manager. Vacío utiliza el almacén de confianza del sistema. |
-| `WAZUH_API_TIMEOUT_SECONDS` | Timeout de las solicitudes, entre >0 y 120 segundos; predeterminado 10. |
+| Servicio | URL de identidad TLS | Socket dentro de API | Puerto host de destino |
+|---|---|---|---:|
+| Manager API | `https://localhost:55000` | `/run/wazuh-relay/wazuh-api.sock` | 55000 |
+| Indexer | `https://127.0.0.1:9200` | `/run/wazuh-relay/wazuh-indexer.sock` | 9200 |
 
-No se deben publicar estas variables al frontend ni incluirlas en imágenes, repositorio, trazas o logs. El ejemplo de entorno contiene marcadores, nunca credenciales funcionales. Asigna a la cuenta Wazuh los permisos de lectura mínimos para manager, agentes y syscollector; no uses una cuenta administrativa.
+Variables backend: `WAZUH_API_URL`, `WAZUH_API_SOCKET_PATH`, `WAZUH_API_USERNAME`, `WAZUH_API_PASSWORD`, `WAZUH_API_CA_BUNDLE`, `WAZUH_API_TIMEOUT_SECONDS`; y las equivalentes `WAZUH_INDEXER_URL`, `WAZUH_INDEXER_SOCKET_PATH`, `WAZUH_INDEXER_USERNAME`, `WAZUH_INDEXER_PASSWORD`, `WAZUH_INDEXER_CA_BUNDLE`, `WAZUH_INDEXER_TIMEOUT_SECONDS`. La API Manager conserva autenticación JWT; Indexer conserva Basic Auth con credencial de sólo lectura. Los secretos no se envían al frontend, no se escriben en PostgreSQL ni en logs.
 
-El cliente rechaza URL HTTP, credenciales embebidas en la URL y `verify=False`. Verifica certificados por defecto y usa la CA indicada cuando se configure. Los redirects están desactivados para no reenviar JWT a otro origen. Tokens JWT viven sólo en memoria, se renuevan antes de expirar y se vuelven a solicitar una vez si la API devuelve 401. Los mensajes de error son genéricos y no incluyen cuerpos de respuesta ni secretos.
+El relay sólo acepta conexiones AF_UNIX desde la API autorizada por permisos del socket. Su código reenvía bytes a loopback/puerto fijo, no interpreta HTTP, no termina TLS, no registra payloads y no ofrece listener TCP. El API monta el directorio de sockets de sólo lectura y recibe sólo el GID suplementario dedicado. TLS se valida en el cliente: Indexer requiere IP SAN `127.0.0.1`; Manager API requiere DNS SAN `localhost`. `verify=False`, `CERT_NONE`, `check_hostname=False`, HTTP, redirects y destinos no locales se rechazan. La CA pública confiable va montada RO; nunca se monta una clave privada.
 
-Sólo se admiten operaciones GET de consulta; la única operación POST es el endpoint de autenticación JWT. No se ejecutan operaciones de control, cambios ni registro/baja de agentes. En D1 no se inicia conexión al servidor real; valida primero la CA y conectividad dentro de la red privada Tailscale en un entorno autorizado.
+El operador informó que los certificados Wazuh existentes validan con esas identidades locales. Sentinel no los volvió a leer en Ubuntu y no los modificará. El listener reportado para Manager API es wildcard (`0.0.0.0` y `::`); el relay no lo amplía, pero el firewall/ruteo efectivo debe verificarse para descartar acceso no autorizado. Esta etapa no modifica listener ni firewall.
 
-## Acceso de Sentinel a Wazuh Indexer (D2)
+El acceso remoto a Sentinel mediante Tailscale Serve permanece separado: se conservan los bindings de host loopback y el acceso de usuarios/agentes al dashboard/API. Tailscale no participa en las conexiones salientes Sentinel→Wazuh.
 
-Variables exclusivas del backend:
+`WAZUH_CA_HOST_DIR` permanece porque contiene sólo certificados públicos requeridos por las CA configuradas. Se eliminan de la configuración nueva `WAZUH_INDEXER_TLS_NAME`, `WAZUH_RELAY_SUBNET`, `WAZUH_RELAY_GATEWAY` y `WAZUH_RELAY_API_IP`. `.env` real no fue modificado; ver `.env.example` y `docs/D4_PREPARATION.md` para valores propuestos.
 
-| Variable | Uso |
-|---|---|
-| `WAZUH_INDEXER_URL` | Origen HTTPS del relay local controlado. No publicar `:9200`; el hostname debe ser idéntico al SAN DNS del certificado y a `WAZUH_INDEXER_TLS_NAME`. |
-| `WAZUH_INDEXER_TLS_NAME` | Nombre DNS exacto usado por el certificado TLS y `extra_hosts`; debe coincidir exactamente con el hostname de URL. |
-| `WAZUH_INDEXER_USERNAME` / `WAZUH_INDEXER_PASSWORD` | Credenciales separadas de la API; crea una identidad de sólo lectura para `wazuh-alerts-*`. |
-| `WAZUH_INDEXER_CA_BUNDLE` | Bundle CA opcional, ruta vista por el backend. En Compose debe apuntar a `/run/sentinel-ca/...`; el directorio de host se monta como solo lectura. Vacío usa el almacén del sistema. |
-| `WAZUH_INDEXER_TIMEOUT_SECONDS` | Timeout de HTTP, predeterminado 10 segundos, permitido >0 a 120. |
-| `WAZUH_INDEXER_MAX_RANGE_DAYS` | Ventana temporal máxima por consulta; predeterminado 31 días, rango 1–365. |
+## TLS interno de Sentinel
 
-TLS verifica cadena y hostname siempre; `verify=False`, HTTP, redirects y URLs con credenciales están prohibidos. Basic Auth no se guarda en PostgreSQL ni se devuelve al frontend. Mensajes de error no incluyen respuestas, URL de credenciales o secretos. Se limita la ruta cliente a root status, apertura de PIT, `_search` y cierre de PIT para liberar el contexto de lectura. La búsqueda usa HTTP POST porque OpenSearch implementa `_search`/PIT con ese verbo, pero el cuerpo sólo contiene consultas; no se implementan APIs de indexación, bulk, mappings o administración.
-
-Al construir `Settings` y al crear el cliente desde configuración se valida HTTPS, hostname idéntico a `WAZUH_INDEXER_TLS_NAME`, puerto `19200`, ausencia de credenciales embebidas y URL de origen sin ruta/query. Los mensajes de validación no interpolan la URL ni secretos. La configuración incorrecta falla antes de inicializar el cliente HTTP.
-
-Indexer está ligado a `127.0.0.1:9200` en Ubuntu y no se publica. Compose prepara una red bridge dedicada sólo para API y una resolución del SAN DNS al gateway auditado. La plantilla relay enlaza únicamente `gateway:19200`, permite la IP fija de API `/32` y reenvía al loopback `127.0.0.1:9200`; ejecuta sin privilegios y sin logging de payload. TLS continúa extremo a extremo. El certificado conocido actualmente carece del SAN DNS requerido, por lo que la conexión segura no estará operativa hasta renovarlo de forma autorizada con CA de confianza y validar SAN/cadena. D4 no instala el relay ni modifica UFW, Tailscale, Indexer o certificados. La configuración de desarrollo usa mocks y un servidor TLS local con certificado temporal.
-
-La muestra de subnet y direcciones no representa una decisión de producción: antes de despliegue se debe comprobar que no se solape con rutas del host, Docker, LAN o Tailscale. `WAZUH_CA_HOST_DIR` sólo contiene CA públicas; `.gitignore` excluye sus archivos, excepto el README. PostgreSQL y ClickHouse reciben sólo sus variables específicas; sólo API recibe credenciales Wazuh.
+Next.js→FastAPI sigue usando HTTPS y CA configurada, pero ahora conecta a la IP estática `SENTINEL_API_CONTAINER_IP` en `web_api`, no a `api.sentinel.internal`. El certificado Sentinel debe validar SAN IP `127.0.0.1` para healthcheck/upstream Tailscale Serve y la IP interna para Next.js. El certificado actual Sentinel no fue inspeccionado; no se afirma que esta conexión ya esté lista. Auditar `SENTINEL_WEB_API_SUBNET`, gateway/IP y certificado antes de iniciar servicios. La entrada remota Tailscale existente mantiene su ruta por loopback.
 
 ## Sincronización manual (D3)
 
@@ -125,11 +109,11 @@ ClickHouse Compose `/ping` es sólo liveness del proceso y no usa `default` ni s
 
 ## D6.5.2 — TLS de despliegue y software fijado
 
-FastAPI publica únicamente HTTPS en el puerto de contenedor 8443. Docker enlaza el listener en loopback host 8443; Next.js conecta por la red interna `web_api` a `https://api.sentinel.internal:8443`, con CA pública montada RO y hostname verificado por Node. El healthcheck valida el mismo CA/SAN. El certificado de API debe contener SAN DNS `api.sentinel.internal` y SAN IP `127.0.0.1` para el upstream local de Tailscale Serve. La CA, cert y clave son artefactos externos; la clave debe ser legible sólo por la identidad operativa API UID/GID 10001. Esta etapa no creó ni instaló certificados.
+FastAPI publica únicamente HTTPS en el puerto de contenedor 8443. Docker enlaza el listener en loopback host; Next.js conecta por la red interna `web_api` a la IP fija configurada de API, y verifica CA y SAN IP mediante Node. El healthcheck valida HTTPS contra `127.0.0.1`. El certificado Sentinel necesita SAN IP `127.0.0.1` y la IP interna de API; el upstream local de Tailscale Serve sigue validando `127.0.0.1`. La CA, cert y clave son artefactos externos; la clave debe ser legible sólo por la identidad operativa API UID/GID 10001. Esta etapa no creó ni instaló certificados.
 
 La entrada pública sigue pendiente: Tailscale Serve debe ofrecer HTTPS privado para dashboard y agentes y conectar a bindings loopback. El diseño objetivo reenvía dashboard a `http://127.0.0.1:3000` y los endpoints de agentes a `https://127.0.0.1:8443`; el upstream TLS debe validar CA y SAN, sin opciones inseguras. La CLI oficial documenta el upstream HTTPS `https://localhost:8443` y requiere un certificado válido ([Tailscale Serve CLI](https://tailscale.com/docs/reference/tailscale-cli/serve)). No hay Tailscale dentro de Docker, no se abre puerto público ni se configuró ACL real.
 
-Redes Compose: `api_postgres`, `api_clickhouse` y `web_api` son internas y separan DBs entre sí y de la web; `monitoring` es independiente y sin scrape targets; `wazuh_relay` se mantiene bridge no-internal para el relay host y posible ruta privada al Manager. Esta última podría permitir egress NAT general; el tráfico permitido debe auditarse/limitarse en el host en una etapa autorizada. PostgreSQL/ClickHouse/Prometheus/API/web host bindings usan loopback. El API y la web son no-root; Docker logs rotan y los datos mantienen volúmenes con nombre.
+Redes Compose: `api_postgres`, `api_clickhouse` y `web_api` son internas; web_api tiene IPAM estática para identidad TLS por IP. `monitoring` es independiente y sin scrape targets. No hay una red bridge Wazuh dedicada: API accede por sockets Unix montados RO y el relay sólo abre conexiones loopback en el host. PostgreSQL/ClickHouse/Prometheus/API/web host bindings usan loopback. El API y la web son no-root; Docker logs rotan y los datos mantienen volúmenes con nombre.
 
 Los locks `apps/api/requirements.lock`, `apps/api/requirements-test.lock` y `agents/sentinel-agent/requirements.lock` fijan transitivas con hashes, separados por runtime. `cryptography==50.0.0` sólo está en test lock y los tres pasaron `pip-audit` en D6.5.2. `requirements-test.txt` incluye la dependencia del agente para hacer reproducible la suite completa. Los locks no incluyen la herramienta `uv`; ésta sólo se usa para regenerarlos.
 

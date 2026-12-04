@@ -1,7 +1,5 @@
 import ssl
 from typing import Any
-from urllib.parse import urlparse
-
 import httpx
 
 from app.integrations.wazuh.indexer.auth import IndexerBasicAuth
@@ -16,6 +14,7 @@ from app.integrations.wazuh.indexer.exceptions import (
     IndexerUnavailableError,
 )
 from app.indexer_endpoint_validation import validate_indexer_endpoint
+from app.tls_validation import ensure_tls_verification_enabled, is_absolute_unix_socket_path
 
 
 ALERT_INDEX = "wazuh-alerts-*"
@@ -26,35 +25,29 @@ class WazuhIndexerClient:
 
     def __init__(self, base_url: str, username: str, password: str, *,
                  verify: bool | ssl.SSLContext = True, timeout_seconds: float = 10.0,
-                 http: httpx.Client | None = None):
-        parsed = urlparse(base_url)
-        if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
-                or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
-            raise ValueError("Wazuh Indexer URL must be an HTTPS origin without embedded credentials")
-        if verify is False:
-            raise ValueError("TLS verification cannot be disabled")
+                 uds_path: str | None = None, http: httpx.Client | None = None):
+        validate_indexer_endpoint(base_url)
+        ensure_tls_verification_enabled(verify)
+        if http is None and not is_absolute_unix_socket_path(uds_path):
+            raise ValueError("Wazuh Indexer Unix socket path is required")
         self.base_url = base_url.rstrip("/")
         self._auth = IndexerBasicAuth(username, password)
-        self._http = http or httpx.Client(
-            verify=verify,
-            timeout=httpx.Timeout(timeout_seconds),
-            follow_redirects=False,
-            auth=self._auth,
-        )
+        transport = httpx.HTTPTransport(uds=uds_path, verify=verify, trust_env=False) if http is None else None
+        self._http = http or httpx.Client(transport=transport, timeout=httpx.Timeout(timeout_seconds),
+                                          follow_redirects=False, trust_env=False, auth=self._auth)
         self._owns_http = http is None
 
     @classmethod
     def from_settings(cls, settings):
         if settings.wazuh_indexer_url:
             try:
-                validate_indexer_endpoint(
-                    settings.wazuh_indexer_url,
-                    getattr(settings, "wazuh_indexer_tls_name", ""),
-                )
+                validate_indexer_endpoint(settings.wazuh_indexer_url)
             except ValueError as exc:
                 raise IndexerConfigurationError(str(exc)) from None
         if not settings.wazuh_indexer_url or not settings.wazuh_indexer_username or not settings.wazuh_indexer_password:
             raise IndexerConfigurationError("Wazuh Indexer URL and credentials are required")
+        if not is_absolute_unix_socket_path(getattr(settings, "wazuh_indexer_socket_path", None)):
+            raise IndexerConfigurationError("Wazuh Indexer local socket is not configured")
         ca_bundle = settings.wazuh_indexer_ca_bundle
         verify = ssl.create_default_context(cafile=ca_bundle) if ca_bundle else True
         return cls(
@@ -63,6 +56,7 @@ class WazuhIndexerClient:
             settings.wazuh_indexer_password,
             verify=verify,
             timeout_seconds=settings.wazuh_indexer_timeout_seconds,
+            uds_path=settings.wazuh_indexer_socket_path,
         )
 
     def availability(self) -> dict[str, Any]:

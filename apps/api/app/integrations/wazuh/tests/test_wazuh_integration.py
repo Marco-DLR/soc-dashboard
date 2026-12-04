@@ -37,7 +37,7 @@ class WazuhClientTests(unittest.TestCase):
     def client(self, handler):
         transport = httpx.MockTransport(handler)
         http = httpx.Client(transport=transport, verify=True, timeout=0.1)
-        return WazuhClient("https://wazuh.test:55000", "reader", "secret", http=http), http
+        return WazuhClient("https://localhost:55000", "reader", "secret", http=http), http
 
     def test_authentication_and_bearer(self):
         calls = []
@@ -118,11 +118,18 @@ class WazuhClientTests(unittest.TestCase):
 
     def test_tls_validation_cannot_be_disabled(self):
         with self.assertRaises(ValueError):
-            WazuhClient("http://wazuh.test:55000", "reader", "secret")
+            WazuhClient("http://localhost:55000", "reader", "secret")
         with self.assertRaises(ValueError):
-            WazuhClient("https://wazuh.test:55000/proxy?token=embedded", "reader", "secret")
+            WazuhClient("https://reader:secret@localhost:55000", "reader", "secret")
         with self.assertRaises(ValueError):
-            WazuhClient("https://wazuh.test:55000", "reader", "secret", verify=False)
+            WazuhClient("https://localhost:55000", "reader", "secret", verify=False)
+        unverified = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        unverified.check_hostname = False
+        unverified.verify_mode = ssl.CERT_NONE
+        with self.assertRaises(ValueError):
+            WazuhClient("https://localhost:55000", "reader", "secret", verify=unverified)
+        with self.assertRaises(ValueError):
+            WazuhClient("https://manager.example.test:55000", "reader", "secret")
         with self.assertRaises(WazuhConfigurationError):
             WazuhClient.from_settings(type("Settings", (), {
                 "wazuh_api_url": None, "wazuh_api_username": None,
@@ -131,8 +138,9 @@ class WazuhClientTests(unittest.TestCase):
         client, http = self.client(lambda _request: httpx.Response(200, json={"data": {}, "error": 0}))
         self.assertTrue(http._transport)
         http.close()
-        trusted = WazuhClient("https://wazuh.test:55000", "reader", "secret")
+        trusted = WazuhClient("https://localhost:55000", "reader", "secret", uds_path="/tmp/wazuh-api.sock")
         self.assertEqual(trusted._http._transport._pool._ssl_context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(trusted._http._transport._pool._ssl_context.check_hostname)
         trusted.close()
 
     def test_invalid_basic_credentials_are_not_exposed(self):

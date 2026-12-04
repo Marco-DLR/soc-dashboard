@@ -97,12 +97,13 @@ services:
       MAX_EVENT_PAYLOAD_BYTES: ${MAX_EVENT_PAYLOAD_BYTES:-1048576}
       HEALTHCHECK_TIMEOUT_SECONDS: ${HEALTHCHECK_TIMEOUT_SECONDS:-3}
       WAZUH_API_URL: ${WAZUH_API_URL:-}
+      WAZUH_API_SOCKET_PATH: ${WAZUH_API_SOCKET_PATH:-/run/wazuh-relay/wazuh-api.sock}
       WAZUH_API_USERNAME: ${WAZUH_API_USERNAME:-}
       WAZUH_API_PASSWORD: ${WAZUH_API_PASSWORD:-}
       WAZUH_API_CA_BUNDLE: ${WAZUH_API_CA_BUNDLE:-}
       WAZUH_API_TIMEOUT_SECONDS: ${WAZUH_API_TIMEOUT_SECONDS:-10}
-      WAZUH_INDEXER_URL: ${WAZUH_INDEXER_URL:-https://wazuh-indexer.sentinel.internal:19200}
-      WAZUH_INDEXER_TLS_NAME: ${WAZUH_INDEXER_TLS_NAME:-wazuh-indexer.sentinel.internal}
+      WAZUH_INDEXER_URL: ${WAZUH_INDEXER_URL:-https://127.0.0.1:9200}
+      WAZUH_INDEXER_SOCKET_PATH: ${WAZUH_INDEXER_SOCKET_PATH:-/run/wazuh-relay/wazuh-indexer.sock}
       WAZUH_INDEXER_USERNAME: ${WAZUH_INDEXER_USERNAME:-}
       WAZUH_INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD:-}
       WAZUH_INDEXER_CA_BUNDLE: ${WAZUH_INDEXER_CA_BUNDLE:-}
@@ -124,8 +125,8 @@ services:
       SENTINEL_API_TLS_CERT_PATH: /run/api-tls/tls.crt
       SENTINEL_API_TLS_KEY_PATH: /run/api-tls/tls.key
       SENTINEL_API_TLS_CA_PATH: /run/api-tls/ca.pem
-    extra_hosts:
-      - "${WAZUH_INDEXER_TLS_NAME:-wazuh-indexer.sentinel.internal}:${WAZUH_RELAY_GATEWAY:?Set an audited WAZUH_RELAY_GATEWAY}"
+    group_add:
+      - "${WAZUH_SOCKET_GID:?Set the host Wazuh socket group GID}"
     volumes:
       - type: bind
         source: ${WAZUH_CA_HOST_DIR:-./infra/wazuh-ca}
@@ -133,7 +134,12 @@ services:
         read_only: true
         bind: {create_host_path: false}
       - type: bind
-        source: ${SENTINEL_API_TLS_CERT_FILE:?Set a certificate with SAN api.sentinel.internal and 127.0.0.1}
+        source: ${WAZUH_SOCKET_HOST_DIR:-/run/sentinel-wazuh-relay}
+        target: /run/wazuh-relay
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SENTINEL_API_TLS_CERT_FILE:?Set a certificate with SAN 127.0.0.1 and SENTINEL_API_CONTAINER_IP}
         target: /run/api-tls/tls.crt
         read_only: true
         bind: {create_host_path: false}
@@ -143,7 +149,7 @@ services:
         read_only: true
         bind: {create_host_path: false}
       - type: bind
-        source: ${SENTINEL_API_INTERNAL_CA_FILE:?Set the CA certificate used to validate api.sentinel.internal}
+        source: ${SENTINEL_API_INTERNAL_CA_FILE:?Set the CA certificate used to validate the Sentinel API IP SANs}
         target: /run/api-tls/ca.pem
         read_only: true
         bind: {create_host_path: false}
@@ -152,7 +158,7 @@ services:
       postgres: {condition: service_healthy}
       clickhouse: {condition: service_healthy}
     healthcheck:
-      test: ["CMD", "python", "-c", "import os,ssl,urllib.request; t=int(os.environ.get('HEALTHCHECK_TIMEOUT_SECONDS','3'))*3+2; c=ssl.create_default_context(cafile=os.environ['SENTINEL_API_TLS_CA_PATH']); urllib.request.urlopen('https://api.sentinel.internal:8443/health/ready', context=c, timeout=t).read()"]
+      test: ["CMD", "python", "-c", "import os,ssl,urllib.request; t=int(os.environ.get('HEALTHCHECK_TIMEOUT_SECONDS','3'))*3+2; c=ssl.create_default_context(cafile=os.environ['SENTINEL_API_TLS_CA_PATH']); urllib.request.urlopen('https://127.0.0.1:8443/health/ready', context=c, timeout=t).read()"]
       interval: 15s
       timeout: 35s
       retries: 3
@@ -161,9 +167,7 @@ services:
       api_postgres: {}
       api_clickhouse: {}
       web_api:
-        aliases: [api.sentinel.internal]
-      wazuh_relay:
-        ipv4_address: ${WAZUH_RELAY_API_IP:?Set an audited WAZUH_RELAY_API_IP}
+        ipv4_address: ${SENTINEL_API_CONTAINER_IP:?Set an audited Sentinel API container IP}
 
   migrator:
     profiles: [migrations]
@@ -189,12 +193,12 @@ services:
     logging: *default-logging
     environment:
       NODE_EXTRA_CA_CERTS: /run/api-ca/ca.pem
-      SENTINEL_API_INTERNAL_URL: https://api.sentinel.internal:8443
+      SENTINEL_API_INTERNAL_URL: https://${SENTINEL_API_CONTAINER_IP:?Set an audited Sentinel API container IP}:8443
     depends_on:
       api: {condition: service_healthy}
     volumes:
       - type: bind
-        source: ${SENTINEL_API_INTERNAL_CA_FILE:?Set the CA certificate used to validate api.sentinel.internal}
+        source: ${SENTINEL_API_INTERNAL_CA_FILE:?Set the CA certificate used to validate the Sentinel API IP SANs}
         target: /run/api-ca/ca.pem
         read_only: true
         bind: {create_host_path: false}
@@ -216,11 +220,9 @@ networks:
   web_api:
     driver: bridge
     internal: true
-  monitoring:
-    driver: bridge
-  wazuh_relay:
-    driver: bridge
     ipam:
       config:
-        - subnet: ${WAZUH_RELAY_SUBNET:?Set a non-overlapping WAZUH_RELAY_SUBNET}
-          gateway: ${WAZUH_RELAY_GATEWAY:?Set an audited WAZUH_RELAY_GATEWAY}
+        - subnet: ${SENTINEL_WEB_API_SUBNET:?Set a non-overlapping Sentinel web/API subnet}
+          gateway: ${SENTINEL_WEB_API_GATEWAY:?Set the Sentinel web/API gateway}
+  monitoring:
+    driver: bridge

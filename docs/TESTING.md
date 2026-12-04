@@ -358,3 +358,12 @@ Las pruebas frontend y backend se ejecutaron después de los cambios finales. No
 | Wazuh, servicios reales, Docker y producción | **No ejecutados** | Ninguno | Sin conexiones ni cambios de producción. |
 
 La interfaz omite email, IP y user-agent porque el modelo vigente no los conserva como datos consultables. Las IP de origen siguen almacenadas como hash. No hay mecanismo seguro existente para resetear contraseñas; está documentado como pendiente, sin manipular hashes manualmente.
+
+## D4.2 — transporte local Wazuh sobre sockets Unix
+
+| Validación | Resultado | Entorno | Observaciones |
+|---|---:|---|---|
+| Pruebas focalizadas configuración, D1, D2, TLS y transporte local | **56 ejecutadas, 54 aprobadas, 2 omitidas** | Windows local, mocks/servidores TLS temporales | Los dos casos TLS extremo a extremo sobre socket Unix se omitieron porque `socket.AF_UNIX` no está disponible en este runtime Windows. Los casos TCP TLS de identidad/cadena sí se ejecutaron. |
+| Suite backend `python -m unittest discover -s tests -q` | **165 ejecutadas, 164 aprobadas, 1 omitida** | Windows local, SQLite temporal y mocks | Alembic temporal llegó a `20261203_0005`; no hubo nuevas operaciones de upgrade. La omitida requiere PostgreSQL/ClickHouse aislados. |
+| `docker compose --env-file .env.example config --quiet` | **Aprobado** | Compose local, validación estática | No inicia servicios, no necesita daemon y no valida permisos reales del socket/host. |
+| Pruebas UDS reales en Linux/Ubuntu | **Pendiente** | No ejecutada | Debe verificar TLS/SNI/hostname a través del relay y permisos del bind mount; no se accedió al host de producción. |

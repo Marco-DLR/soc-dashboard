@@ -3,7 +3,9 @@ from pydantic import Field, model_validator
 from sqlalchemy.engine import URL, make_url
 from typing import Literal
 import re
-from app.indexer_endpoint_validation import validate_indexer_endpoint
+from app.indexer_endpoint_validation import validate_indexer_endpoint, validate_wazuh_api_endpoint
+from app.tls_validation import is_absolute_unix_socket_path
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
@@ -31,12 +33,13 @@ class Settings(BaseSettings):
     max_event_payload_bytes: int = Field(default=1024 * 1024, ge=1, le=64 * 1024 * 1024)
     healthcheck_timeout_seconds: int = Field(default=3, ge=1, le=10)
     wazuh_api_url: str | None = None
+    wazuh_api_socket_path: str | None = None
     wazuh_api_username: str | None = None
     wazuh_api_password: str | None = Field(default=None, repr=False)
     wazuh_api_ca_bundle: str | None = None
     wazuh_api_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     wazuh_indexer_url: str | None = None
-    wazuh_indexer_tls_name: str = "wazuh-indexer.sentinel.internal"
+    wazuh_indexer_socket_path: str | None = None
     wazuh_indexer_username: str | None = None
     wazuh_indexer_password: str | None = Field(default=None, repr=False)
     wazuh_indexer_ca_bundle: str | None = None
@@ -148,7 +151,13 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_wazuh_indexer_endpoint(self):
         if self.wazuh_indexer_url:
-            validate_indexer_endpoint(self.wazuh_indexer_url, self.wazuh_indexer_tls_name)
+            validate_indexer_endpoint(self.wazuh_indexer_url)
+            if not is_absolute_unix_socket_path(self.wazuh_indexer_socket_path):
+                raise ValueError("WAZUH_INDEXER_SOCKET_PATH is required for the local Indexer relay")
+        if self.wazuh_api_url:
+            validate_wazuh_api_endpoint(self.wazuh_api_url)
+            if not is_absolute_unix_socket_path(self.wazuh_api_socket_path):
+                raise ValueError("WAZUH_API_SOCKET_PATH is required for the local Manager API relay")
         return self
 
     @model_validator(mode="after")

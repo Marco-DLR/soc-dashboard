@@ -4,7 +4,7 @@
 
 Sentinel centraliza eventos; no instala ni sustituye Wazuh, Suricata, CrowdSec o Prometheus. Wazuh permanece instalado de forma nativa y fuera de Docker. Sus APIs/Indexer no se exponen a Internet.
 
-PostgreSQL, ClickHouse, Prometheus, Next.js y FastAPI se publican sólo en loopback (`127.0.0.1`). El API usa TLS en el puerto host 8443 y está firmado por una CA configurada; Next.js también conecta al nombre DNS interno por HTTPS. Los agentes y administradores deben llegar por Tailscale Serve privado. No cambies bindings a interfaces públicas ni publiques bases de datos.
+PostgreSQL, ClickHouse, Prometheus, Next.js y FastAPI se publican sólo en loopback (`127.0.0.1`). El API usa TLS en el puerto host 8443 y está firmado por una CA configurada; Next.js conecta por HTTPS a la IP estática interna de API, cuya identidad debe aparecer como SAN IP en el certificado. Los agentes y administradores deben llegar por Tailscale Serve privado. No cambies bindings a interfaces públicas ni publiques bases de datos.
 
 ## Preparación
 
@@ -18,7 +18,7 @@ openssl rand -hex 32
 
 Usa identidades separadas para bootstrap, runtime y migraciones. PostgreSQL: `POSTGRES_USER`/`POSTGRES_PASSWORD` sólo inicializan el servidor; FastAPI usa `SENTINEL_DB_USER`/`SENTINEL_DB_PASSWORD`/`SENTINEL_DB_NAME`; Alembic usa `SENTINEL_MIGRATOR_USER`/`SENTINEL_MIGRATOR_PASSWORD`. ClickHouse: `CLICKHOUSE_USER`/`CLICKHOUSE_PASSWORD` son sólo bootstrap; FastAPI usa `SENTINEL_CLICKHOUSE_USER`/`SENTINEL_CLICKHOUSE_PASSWORD`; el usuario opcional migrator se reserva para DDL aprobado. La API falla cerrada si faltan sus credenciales runtime. Usa secretos aleatorios independientes, generados hexadecimales (ClickHouse acepta secretos URL-safe de 32–128 caracteres), protege `.env` como modo `0600`, no lo imprimas ni subas a Git.
 
-La imagen multi-stage de Next.js standalone y el servicio Compose existen, y el diseño TLS de API está preparado. La topología sigue bloqueada: no se construyeron imágenes, no hay certificado API con SAN/CA instalada, Tailscale Serve no está configurado, y el relay/certificado Indexer/rutas Wazuh no se han validado. Consulta [DEPLOYMENT_ARCHITECTURE.md](DEPLOYMENT_ARCHITECTURE.md), [DEPLOYMENT_CHECKLIST.md](DEPLOYMENT_CHECKLIST.md) y [DEPLOYMENT_RUNBOOK.md](DEPLOYMENT_RUNBOOK.md). Ninguno confirma cambios en Ubuntu.
+La imagen multi-stage de Next.js standalone y el servicio Compose existen, y el diseño TLS de API está preparado. La topología sigue bloqueada: no se construyeron imágenes, no se verificó el certificado API con SAN IP/CA instalada, Tailscale Serve no está configurado y el relay UDS aún no se instaló ni validó en Ubuntu. Consulta [DEPLOYMENT_ARCHITECTURE.md](DEPLOYMENT_ARCHITECTURE.md), [DEPLOYMENT_CHECKLIST.md](DEPLOYMENT_CHECKLIST.md) y [DEPLOYMENT_RUNBOOK.md](DEPLOYMENT_RUNBOOK.md). Ninguno confirma cambios en Ubuntu.
 
 ## Primera instalación
 
@@ -47,7 +47,7 @@ Guarda el token del agente de forma segura; la API sólo guarda su hash.
 
 ## Operación Wazuh D3 (manual, sin worker)
 
-D3 no sincroniza automáticamente al arrancar el API. El Indexer debe estar configurado con HTTPS, CA y una cuenta de sólo lectura; `WAZUH_INDEXER_URL` sólo puede usar el relay local controlado descrito en [ARCHITECTURE.md](ARCHITECTURE.md). La configuración D4 del relay es sólo preparación: el servicio no está instalado ni activado. Para desarrollo local, usa mocks; no configures la URL de producción ni ejecutes estos comandos contra un entorno real como parte de pruebas.
+D3 no sincroniza automáticamente al arrancar el API. El Indexer debe estar configurado con HTTPS, CA y una cuenta de sólo lectura; `WAZUH_API_URL` y `WAZUH_INDEXER_URL` usan las identidades TLS originales `https://localhost:55000` y `https://127.0.0.1:9200` a través del relay de sockets Unix descrito en [ARCHITECTURE.md](ARCHITECTURE.md). La configuración D4.2 del relay es sólo preparación: el servicio no está instalado ni activado. Para desarrollo local, usa mocks; no configures la URL de producción ni ejecutes estos comandos contra un entorno real como parte de pruebas.
 
 Antes de una ejecución autorizada, aplica la migración PostgreSQL y el DDL aditivo ClickHouse de forma explícita y revisada:
 
@@ -72,12 +72,12 @@ El resultado sólo incluye contadores, rango, watermark y run ID. No se expone u
 ## Salud
 
 ```bash
-curl --fail --cacert ./secrets/api/ca.pem --resolve api.sentinel.internal:8443:127.0.0.1 https://api.sentinel.internal:8443/health/live
-curl --fail --cacert ./secrets/api/ca.pem --resolve api.sentinel.internal:8443:127.0.0.1 https://api.sentinel.internal:8443/health/ready
+curl --fail --cacert ./secrets/api/ca.pem https://127.0.0.1:8443/health/live
+curl --fail --cacert ./secrets/api/ca.pem https://127.0.0.1:8443/health/ready
 docker compose ps
 ```
 
-`/health/live` prueba el proceso API sin consultar dependencias. `/health/ready` y el alias `/health` comprueban conexión y consulta de PostgreSQL y ClickHouse, usan timeouts y devuelven 503 con estados genéricos si falta una dependencia. No incluyen URL, contraseñas ni excepciones internas. Compose healthcheck verifica CA, hostname y readiness mediante HTTPS. No uses `curl -k`.
+`/health/live` prueba el proceso API sin consultar dependencias. `/health/ready` y el alias `/health` comprueban conexión y consulta de PostgreSQL y ClickHouse, usan timeouts y devuelven 503 con estados genéricos si falta una dependencia. No incluyen URL, contraseñas ni excepciones internas. Compose healthcheck verifica CA, SAN IP y readiness mediante HTTPS. No uses `curl -k`.
 
 ## Inicio y parada
 
@@ -106,16 +106,16 @@ docker compose down
 
 No se deben aplicar migraciones automáticamente durante startup de producción. Las migraciones se ejecutan como paso operativo explícito.
 
-## Preparación relay D4 (Ubuntu, futura operación aprobada)
+## Sockets Unix locales de Wazuh (Ubuntu; instalación futura autorizada)
 
-Los archivos versionados sólo preparan el diseño. **No instalar ni ejecutar estos pasos hasta que la configuración final de subred, SAN, CA, acceso y firewall haya sido revisada y aprobada.** No se conectó este checkout al Indexer real.
+El diseño D4.2 sustituye el relay TCP `gateway:19200` por dos sockets Unix TLS-passthrough. No instales el servicio hasta revisar certificados Sentinel, IPAM, GID y permisos conforme a [D4_PREPARATION.md](D4_PREPARATION.md).
 
-Antes de seleccionar `WAZUH_RELAY_SUBNET`, `WAZUH_RELAY_GATEWAY` y `WAZUH_RELAY_API_IP`, obtener del host de destino rutas IPv4, redes Docker existentes, bridge e interfaz, y confirmar que el CIDR no se solapa con LAN/Tailscale/Azure. El `.env.example` usa valores de muestra. Confirma también el SAN DNS del certificado del Indexer. Actualmente el único SAN conocido es `127.0.0.1`, que no coincide con el hostname `wazuh-indexer.sentinel.internal`.
+- Manager API: `https://localhost:55000` → `/run/wazuh-relay/wazuh-api.sock` → `127.0.0.1:55000`; TLS verifica `localhost`.
+- Indexer: `https://127.0.0.1:9200` → `/run/wazuh-relay/wazuh-indexer.sock` → `127.0.0.1:9200`; TLS verifica IP SAN `127.0.0.1`.
+- El host relay corre con usuario/grupo dedicados. Runtime directory `0750`, socket `0660`; API recibe el GID como grupo suplementario y monta el directorio RO. No publica listener TCP ni altera la escucha Wazuh.
+- Compose necesita `WAZUH_SOCKET_HOST_DIR`, `WAZUH_SOCKET_GID` y paths socket, además de IPAM interna estática para `web_api`. `.env.example` incluye sólo valores ilustrativos.
+- Se conserva el montaje CA RO: copia/provisiona exclusivamente certificados públicos. Para API Manager, confía en su `server.crt` autofirmado; para Indexer, en `root-ca.pem`. No copiar claves privadas.
 
-La futura configuración debe conservar TLS passthrough: el relay escucha en `<gateway>:19200` con allowlist `<API_IP>/32` y reenvía a `127.0.0.1:9200`; no se enlaza a `0.0.0.0`, no se publica el puerto por Docker y no se cambia el bind del Indexer. La API conecta a `https://<SAN_DNS>:19200`, con CA pública de confianza montada RO en `/run/sentinel-ca`. Una CA raíz privada nunca debe entrar al contenedor; sólo el certificado/cadena pública.
+El resultado reportado para el Manager API es `0.0.0.0:55000` y `[::]:55000`; verifica la política actual de firewall/rutas. Esta etapa no cambia la exposición preexistente. No publicar el puerto Indexer `9200` ni crear reglas firewall nuevas.
 
-Cuando exista un certificado autorizado con SAN DNS compatible, respalda los archivos de certificado existentes fuera del directorio activo, instala únicamente el certificado/clave de servicio conforme al procedimiento oficial Wazuh y valida su cadena y SAN antes de reiniciar el componente en una ventana aprobada. Esta etapa no modifica el certificado Wazuh. No incluir la clave privada de CA en Sentinel.
-
-Una futura instalación del relay debe usar `infra/systemd/sentinel-wazuh-indexer-relay.service.example`, sustituyendo marcadores por valores auditados, instalando `socat` desde el repositorio Ubuntu aprobado y revisando el unit antes de `daemon-reload`/`enable`. Verifica con `ss -lntp` que el listener esté sólo en gateway:19200, prueba la TLS chain desde API y confirma que el Indexer sigue en 127.0.0.1:9200. Verifica rechazo desde cualquier origen no autorizado. Cualquier regla firewall debe restringirse a la interfaz bridge, IP API, gateway y TCP/19200; no habilites UFW globalmente ni abras 9200.
-
-Para retirar una instalación futura: `systemctl disable --now sentinel-wazuh-indexer-relay.service`, elimina sólo la regla firewall exacta que se hubiera agregado, retira el unit instalado y ejecuta `systemctl daemon-reload`; luego elimina del Compose del API la red dedicada, `extra_hosts` y montaje CA y recrea sólo API. No uses `docker compose down -v`, no cambies ni retires certificados de Wazuh durante rollback del relay y verifica que no quede listener en 19200. El unit de ejemplo y `docs/D4_PREPARATION.md` contienen comandos ilustrativos parametrizados; todavía no se ejecutaron.
+Para retirar el relay en una futura ventana autorizada: detener/deshabilitar únicamente `sentinel-wazuh-local-relay.service`, conservar certificados/CA y datos, retirar el bind mount/GID sólo al recrear API controladamente, y comprobar que desaparecieron los sockets. No usar `docker compose down -v`, borrar volúmenes, tocar firewall ni modificar Wazuh.

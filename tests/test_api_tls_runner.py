@@ -45,13 +45,13 @@ class ApiTlsRunnerTests(unittest.TestCase):
                    .sign(ca_key, hashes.SHA256()))
 
         leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        leaf_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "api.sentinel.internal")])
+        leaf_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Sentinel local API test")])
         leaf_cert = (x509.CertificateBuilder().subject_name(leaf_name).issuer_name(ca_name)
                      .public_key(leaf_key.public_key()).serial_number(x509.random_serial_number())
                      .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=1))
                      .add_extension(x509.SubjectAlternativeName([
-                         x509.DNSName("api.sentinel.internal"),
                          x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+                         x509.IPAddress(ipaddress.ip_address("192.0.2.10")),
                      ]), critical=False)
                      .sign(ca_key, hashes.SHA256()))
 
@@ -111,18 +111,20 @@ class ApiTlsRunnerTests(unittest.TestCase):
                 chunks.append(part)
             return b"".join(chunks)
 
-    def test_uvicorn_tls_accepts_trusted_ca_and_matching_dns_san(self):
-        response = self.request_tls("api.sentinel.internal", self.ca_path)
+    def test_uvicorn_tls_accepts_trusted_ca_and_matching_ip_sans(self):
+        response = self.request_tls("127.0.0.1", self.ca_path)
         self.assertIn(b"HTTP/1.1 200 OK", response)
         self.assertIn(b"tls-ok", response)
+        response = self.request_tls("192.0.2.10", self.ca_path)
+        self.assertIn(b"HTTP/1.1 200 OK", response)
 
-    def test_uvicorn_tls_rejects_hostname_mismatch_with_trusted_ca(self):
+    def test_uvicorn_tls_rejects_ip_san_mismatch_with_trusted_ca(self):
         with self.assertRaises(ssl.SSLCertVerificationError):
-            self.request_tls("wrong.sentinel.internal", self.ca_path)
+            self.request_tls("192.0.2.11", self.ca_path)
 
     def test_uvicorn_tls_rejects_untrusted_ca(self):
         with self.assertRaises(ssl.SSLCertVerificationError):
-            self.request_tls("api.sentinel.internal", self.wrong_ca_path)
+            self.request_tls("127.0.0.1", self.wrong_ca_path)
 
     def test_command_starts_only_https_uvicorn_with_explicit_certificate(self):
         with tempfile.TemporaryDirectory() as directory:

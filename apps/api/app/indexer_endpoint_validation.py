@@ -1,17 +1,9 @@
-import re
+import ipaddress
 from urllib.parse import urlsplit
 
 
-_DNS_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
-
-
-def validate_indexer_endpoint(url: str, tls_name: str) -> None:
-    """Validate the configured relay URL before creating an HTTP client."""
-    if not isinstance(tls_name, str) or not tls_name or len(tls_name) > 253:
-        raise ValueError("WAZUH_INDEXER_TLS_NAME must be a DNS hostname")
-    labels = tls_name.split(".")
-    if len(labels) < 2 or any(not _DNS_LABEL.fullmatch(label) for label in labels):
-        raise ValueError("WAZUH_INDEXER_TLS_NAME must be a valid DNS hostname")
+def validate_indexer_endpoint(url: str) -> None:
+    """Require the local Indexer HTTPS identity used by its Unix-socket relay."""
     try:
         parsed = urlsplit(url)
         port = parsed.port
@@ -21,9 +13,30 @@ def validate_indexer_endpoint(url: str, tls_name: str) -> None:
         raise ValueError("WAZUH_INDEXER_URL must use HTTPS")
     if parsed.username is not None or parsed.password is not None:
         raise ValueError("WAZUH_INDEXER_URL must not contain embedded credentials")
-    if parsed.hostname != tls_name or parsed.netloc.split(":", 1)[0] != tls_name:
-        raise ValueError("WAZUH_INDEXER_URL hostname must exactly match WAZUH_INDEXER_TLS_NAME")
-    if port != 19200:
-        raise ValueError("WAZUH_INDEXER_URL must use port 19200")
+    try:
+        address = ipaddress.ip_address(parsed.hostname or "")
+    except ValueError:
+        raise ValueError("WAZUH_INDEXER_URL must use the local IP identity 127.0.0.1") from None
+    if address != ipaddress.ip_address("127.0.0.1"):
+        raise ValueError("WAZUH_INDEXER_URL must use the local IP identity 127.0.0.1")
+    if port != 9200:
+        raise ValueError("WAZUH_INDEXER_URL must use port 9200")
     if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
         raise ValueError("WAZUH_INDEXER_URL must be an HTTPS origin without path or query")
+
+
+def validate_wazuh_api_endpoint(url: str) -> None:
+    """Require Wazuh API's localhost certificate identity through its UDS relay."""
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except (TypeError, ValueError):
+        raise ValueError("WAZUH_API_URL is invalid") from None
+    if parsed.scheme != "https":
+        raise ValueError("WAZUH_API_URL must use HTTPS")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("WAZUH_API_URL must not contain embedded credentials")
+    if parsed.hostname != "localhost" or parsed.netloc != "localhost:55000":
+        raise ValueError("WAZUH_API_URL must use the local TLS identity https://localhost:55000")
+    if port != 55000 or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        raise ValueError("WAZUH_API_URL must be the local HTTPS origin on port 55000")

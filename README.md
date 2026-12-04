@@ -31,7 +31,7 @@ Ejecuta desde la raíz del repositorio en el host Linux que operará Sentinel. A
 
    Genera cada secreto con un generador criptográfico aprobado, por ejemplo `openssl rand -hex 32`, y copia cada resultado directamente al campo correspondiente usando un editor seguro. No reutilices secretos. Deja `APP_ENV=production` y `AUTO_CREATE_SCHEMA=false`.
 
-2. **Provisionar TLS y revisar red.** Instala los archivos autorizados en las rutas definidas en `.env`: certificado/clave API y CA pública. El certificado API debe incluir SAN DNS `api.sentinel.internal` e IP `127.0.0.1`; la clave debe poder leerla UID/GID `10001`. No incluyas claves privadas ni `.env` en Git o imágenes. Antes de definir IPAM del relay, comprueba que no se solape con LAN, Docker, Tailscale o Azure. El relay no está instalado por estos pasos. Configura Tailscale Serve en el host sólo después de validar versión, sintaxis, ACL y verificación TLS de upstream según [DEPLOYMENT_RUNBOOK.md](docs/DEPLOYMENT_RUNBOOK.md).
+2. **Provisionar TLS y revisar red.** Instala los archivos autorizados en las rutas definidas en `.env`: certificado/clave API de Sentinel y CA pública. El certificado Sentinel debe incluir SAN IP `127.0.0.1` y la IP interna `SENTINEL_API_CONTAINER_IP`; no depende de SAN DNS para web→API. La clave debe poder leerla UID/GID `10001`. Antes de definir la IPAM interna `SENTINEL_WEB_API_SUBNET`, comprueba que no se solape con LAN, Docker, Tailscale o Azure. El relay UDS de Wazuh aún no está instalado. Conserva Tailscale Serve para usuarios/agentes remotos y valida su upstream TLS según [DEPLOYMENT_RUNBOOK.md](docs/DEPLOYMENT_RUNBOOK.md).
 
 3. **Revisar el estado y respaldar las bases.** Determina si PostgreSQL y ClickHouse contienen datos. Antes de migrar o actualizar, crea backups externos y valida restauración en servicios aislados conforme a [RECOVERY.md](docs/RECOVERY.md). Para una base existente, sigue el procedimiento de baseline de [DATABASE_MIGRATIONS.md](docs/DATABASE_MIGRATIONS.md); no asumas que está vacía ni ejecutes `create_all` como actualización.
 
@@ -67,8 +67,8 @@ Ejecuta desde la raíz del repositorio en el host Linux que operará Sentinel. A
    ```bash
    docker compose up -d api web
    docker compose ps
-   curl --fail --cacert ./secrets/api/ca.pem --resolve api.sentinel.internal:8443:127.0.0.1 https://api.sentinel.internal:8443/health/live
-   curl --fail --cacert ./secrets/api/ca.pem --resolve api.sentinel.internal:8443:127.0.0.1 https://api.sentinel.internal:8443/health/ready
+   curl --fail --cacert ./secrets/api/ca.pem https://127.0.0.1:8443/health/live
+   curl --fail --cacert ./secrets/api/ca.pem https://127.0.0.1:8443/health/ready
    ```
 
    No uses `curl -k`. `/health/live` comprueba el proceso; `/health/ready` además consulta PostgreSQL y ClickHouse. Revisa logs redacted y confirma que no haya puertos publicados fuera de loopback.

@@ -6,9 +6,9 @@ D6.5.2 prepara artefactos locales, pero no despliega ni valida el servidor Ubunt
 
 - [x] Dockerfile multi-stage standalone de Next.js, usuario no-root, healthcheck y contexto limpio.
 - [x] Servicio web agregado a Compose, publicado sólo en loopback del host.
-- [x] Next.js → FastAPI por HTTPS dentro de `web_api`, con hostname y CA explícitos.
+- [x] Next.js → FastAPI por HTTPS dentro de `web_api`, con IP estática/SAN IP y CA explícitos.
 - [x] API en HTTPS, puerto host loopback 8443, TLS validado también por healthcheck.
-- [x] Redes `backend_data` y `web_api` internas; relay aislado en su propia bridge.
+- [x] Redes API/datos internas; web_api usa IPAM interna estática y Wazuh utiliza sockets Unix montados en API.
 - [x] Prometheus local/test/producción sin targets externos inventados.
 - [x] `cryptography==50.0.0` fijado en tests; locks Python con hashes separados para API, pruebas y agente.
 - [x] El agente reduce lotes tras HTTP 413; evento individual irrecuperable se conserva y bloquea FIFO en SQLite.
@@ -29,15 +29,16 @@ D6.5.2 prepara artefactos locales, pero no despliega ni valida el servidor Ubunt
 ## Bloqueos del host Ubuntu y Tailscale
 
 - [ ] Revisar versión/arquitectura de Ubuntu, Docker/Compose, capacidad, espacio, mantenimiento y cuenta operativa.
-- [ ] Inspeccionar rutas, redes Docker, Tailscale, listeners y firewall en modo sólo lectura antes de escoger subnet/IPAM del relay.
-- [ ] Crear/provisionar CA y certificado API con SAN DNS `api.sentinel.internal` e IP `127.0.0.1`; proteger key para UID/GID 10001 y preparar confianza de CA en web, API y cliente de upstream Serve.
+- [ ] Inspeccionar rutas, redes Docker, Tailscale, listeners y firewall en modo sólo lectura antes de escoger subnet/IPAM estática de `web_api`.
+- [ ] Verificar/provisionar certificado Sentinel con SAN IP `127.0.0.1` y `SENTINEL_API_CONTAINER_IP`; proteger key para UID/GID 10001 y validar CA en web, API y upstream Serve. El certificado actual aún no fue inspeccionado.
 - [ ] Configurar Tailscale Serve HTTPS para dashboard hacia `127.0.0.1:3000` y agente hacia `https://127.0.0.1:8443`; validar TLS del upstream sin desactivar verificación.
 - [ ] Definir ACL de identidad para administradores y agentes, y probar conectividad desde dispositivo autorizado.
-- [ ] Confirmar que la IPAM del relay no colisiona con Docker, LAN, Tailscale ni Azure; valores del `.env.example` son sólo ejemplos.
-- [ ] Confirmar rutas de contenedores a Wazuh Manager `sentry.tail5cb3d8.ts.net:55000`; usar cuenta mínima de sólo lectura.
-- [ ] Emitir/provisionar y validar certificado Indexer con SAN `wazuh-indexer.sentinel.internal`; instalar el relay TCP TLS passthrough sólo en una ventana autorizada.
+- [ ] Confirmar que la IPAM interna `web_api` no colisiona con Docker, LAN, Tailscale ni Azure; valores del `.env.example` son sólo ejemplos.
+- [ ] Crear/provisionar los sockets Unix del relay Wazuh con grupo dedicado/GID verificado, directorio `0750` y sockets `0660`; API sólo recibe montaje RO.
+- [ ] Mantener Wazuh Manager API en su listener actual sin cambios; verificar política firewall/rutas porque el listener informado es wildcard `0.0.0.0`/`::`.
+- [x] Operador confirmó Indexer loopback `127.0.0.1:9200`, SAN IP y CA válidos; mantenerlos sin cambios.
 - [ ] Confirmar puertos externos cerrados; DB, ClickHouse, Prometheus, API y web deben permanecer enlazados a loopback.
-- [ ] Definir egress/ACL del bridge `wazuh_relay`; el acceso a host gateway/rutas privadas debe verificarse antes de restringir o permitir tráfico.
+- [ ] Confirmar que Compose no publica puertos Wazuh ni relay TCP; el acceso de Wazuh usa sockets UDS montados en API.
 
 ## Secretos y datos
 

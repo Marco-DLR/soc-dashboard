@@ -31,50 +31,45 @@ class D4ComposeAndRelayTests(unittest.TestCase):
         cls.env = read_env_example()
         cls.services = cls.compose["services"]
 
-    def test_only_api_joins_the_dedicated_static_ip_relay_network(self):
-        relay_members = [name for name, svc in self.services.items()
-                         if "wazuh_relay" in (svc.get("networks") or {})]
-        self.assertEqual(relay_members, ["api"])
-        api_network = self.services["api"]["networks"]["wazuh_relay"]
-        self.assertIn("${WAZUH_RELAY_API_IP", api_network["ipv4_address"])
-        ipam = self.compose["networks"]["wazuh_relay"]["ipam"]["config"][0]
-        self.assertIn("${WAZUH_RELAY_SUBNET", ipam["subnet"])
-        self.assertIn("${WAZUH_RELAY_GATEWAY", ipam["gateway"])
-        self.assertEqual(self.compose["networks"]["wazuh_relay"]["driver"], "bridge")
-        self.assertNotIn("internal", self.compose["networks"]["wazuh_relay"])
-
-        subnet = ipaddress.ip_network(self.env["WAZUH_RELAY_SUBNET"])
-        gateway = ipaddress.ip_address(self.env["WAZUH_RELAY_GATEWAY"])
-        api_ip = ipaddress.ip_address(self.env["WAZUH_RELAY_API_IP"])
-        self.assertIn(gateway, subnet)
-        self.assertIn(api_ip, subnet)
-        self.assertNotEqual(gateway, api_ip)
-        self.assertEqual(str(subnet.network_address), self.env["WAZUH_RELAY_SUBNET"].split("/")[0])
-
-    def test_indexer_name_resolves_to_configured_gateway_and_tls_url_matches(self):
+    def test_wazuh_relay_uses_only_a_read_only_unix_socket_mount(self):
         api = self.services["api"]
-        host_mapping = api["extra_hosts"][0]
-        self.assertIn("${WAZUH_INDEXER_TLS_NAME", host_mapping)
-        self.assertIn("${WAZUH_RELAY_GATEWAY", host_mapping)
-        self.assertEqual(urlparse(self.env["WAZUH_INDEXER_URL"]).scheme, "https")
-        self.assertEqual(urlparse(self.env["WAZUH_INDEXER_URL"]).hostname,
-                         self.env["WAZUH_INDEXER_TLS_NAME"])
-        self.assertEqual(urlparse(self.env["WAZUH_INDEXER_URL"]).port, 19200)
-        self.assertEqual(self.env["WAZUH_INDEXER_TLS_NAME"], "wazuh-indexer.sentinel.internal")
-        self.assertIn("WAZUH_INDEXER_TLS_NAME", api["environment"])
+        self.assertNotIn("wazuh_relay", self.compose["networks"])
+        self.assertNotIn("extra_hosts", api)
+        socket_mount = next(v for v in api["volumes"]
+                            if isinstance(v, dict) and v.get("target") == "/run/wazuh-relay")
+        self.assertTrue(socket_mount["read_only"])
+        self.assertFalse(socket_mount["bind"]["create_host_path"])
+        self.assertEqual(self.env["WAZUH_API_SOCKET_PATH"], "/run/wazuh-relay/wazuh-api.sock")
+        self.assertEqual(self.env["WAZUH_INDEXER_SOCKET_PATH"], "/run/wazuh-relay/wazuh-indexer.sock")
+        self.assertIn("${WAZUH_SOCKET_GID:?", api["group_add"][0])
+        relay_members = [name for name, svc in self.services.items()
+                         if "/run/wazuh-relay" in [v.get("target") for v in svc.get("volumes", []) if isinstance(v, dict)]]
+        self.assertEqual(relay_members, ["api"])
 
-    def test_indexer_endpoint_configuration_accepts_only_matching_https_origin(self):
+    def test_indexer_url_uses_the_local_ip_san_identity(self):
+        self.assertEqual(urlparse(self.env["WAZUH_INDEXER_URL"]).scheme, "https")
+        self.assertEqual(urlparse(self.env["WAZUH_INDEXER_URL"]).hostname, "127.0.0.1")
+        self.assertEqual(urlparse(self.env["WAZUH_INDEXER_URL"]).port, 9200)
+        self.assertNotIn("WAZUH_INDEXER_TLS_NAME", self.services["api"]["environment"])
+        self.assertNotIn("WAZUH_INDEXER_TLS_NAME", self.env)
+
+    def test_wazuh_endpoints_allow_only_https_local_tls_identities(self):
+        self.assertEqual(urlparse(self.env["WAZUH_API_URL"]).hostname, "localhost")
+        self.assertEqual(urlparse(self.env["WAZUH_API_URL"]).port, 55000)
+
+    def test_indexer_endpoint_configuration_rejects_nonlocal_or_wrong_identity(self):
         valid = {
             "app_env": "test",
-            "wazuh_indexer_url": "https://wazuh-indexer.sentinel.internal:19200",
-            "wazuh_indexer_tls_name": "wazuh-indexer.sentinel.internal",
+            "wazuh_indexer_url": "https://127.0.0.1:9200",
+            "wazuh_indexer_socket_path": "/run/wazuh-relay/wazuh-indexer.sock",
         }
         Settings(_env_file=None, **valid)
         invalid_urls = (
-            "http://wazuh-indexer.sentinel.internal:19200",
-            "https://other.sentinel.internal:19200",
-            "https://wazuh-indexer.sentinel.internal:9200",
-            "https://user:secret@wazuh-indexer.sentinel.internal:19200",
+            "http://127.0.0.1:9200",
+            "https://localhost:9200",
+            "https://192.168.1.20:9200",
+            "https://reader:secret@127.0.0.1:9200",
+            "https://127.0.0.1:19200",
         )
         for url in invalid_urls:
             with self.subTest(url=url), self.assertRaises(ValidationError):
@@ -82,9 +77,23 @@ class D4ComposeAndRelayTests(unittest.TestCase):
         with self.assertRaises(ValidationError) as captured:
             Settings(_env_file=None, **{
                 **valid,
-                "wazuh_indexer_url": "https://reader:secret@wazuh-indexer.sentinel.internal:19200",
+                "wazuh_indexer_url": "https://reader:secret@127.0.0.1:9200",
             })
         self.assertNotIn("secret", str(captured.exception))
+
+    def test_manager_api_endpoint_requires_localhost_tls_identity_and_socket(self):
+        Settings(_env_file=None, app_env="test", wazuh_api_url="https://localhost:55000",
+                 wazuh_api_socket_path="/run/wazuh-relay/wazuh-api.sock")
+        for endpoint in (
+            "http://localhost:55000", "https://127.0.0.1:55000",
+            "https://manager.example.test:55000", "https://localhost:55001",
+            "https://reader:secret@localhost:55000",
+        ):
+            with self.subTest(endpoint=endpoint), self.assertRaises(ValidationError):
+                Settings(_env_file=None, app_env="test", wazuh_api_url=endpoint,
+                         wazuh_api_socket_path="/run/wazuh-relay/wazuh-api.sock")
+        with self.assertRaises(ValidationError):
+            Settings(_env_file=None, app_env="test", wazuh_api_url="https://localhost:55000")
 
     def test_ca_directory_is_read_only_and_ca_paths_are_container_paths(self):
         api = self.services["api"]
@@ -166,6 +175,9 @@ class D4ComposeAndRelayTests(unittest.TestCase):
         self.assertIn("api_postgres", self.services["api"]["networks"])
         self.assertIn("api_clickhouse", self.services["api"]["networks"])
         self.assertIn("web_api", self.services["api"]["networks"])
+        self.assertIn("${SENTINEL_API_CONTAINER_IP", self.services["api"]["networks"]["web_api"]["ipv4_address"])
+        subnet = ipaddress.ip_network(self.env["SENTINEL_WEB_API_SUBNET"])
+        self.assertIn(ipaddress.ip_address(self.env["SENTINEL_API_CONTAINER_IP"]), subnet)
         self.assertEqual(self.services["web"]["networks"], ["web_api"])
         self.assertEqual(set(self.services["web"].get("networks", [])), {"web_api"})
 
@@ -181,7 +193,7 @@ class D4ComposeAndRelayTests(unittest.TestCase):
                 self.assertIn(expected, web_dockerfile)
         api = self.services["api"]
         self.assertNotIn("api-tls", self.services)
-        self.assertIn("https://api.sentinel.internal:8443", self.services["web"]["environment"]["SENTINEL_API_INTERNAL_URL"])
+        self.assertIn("${SENTINEL_API_CONTAINER_IP", self.services["web"]["environment"]["SENTINEL_API_INTERNAL_URL"])
         self.assertIn("NODE_EXTRA_CA_CERTS", self.services["web"]["environment"])
         self.assertIn("127.0.0.1:${SENTINEL_API_HOST_PORT:-8443}:8443", api["ports"])
         self.assertEqual(api["environment"]["SENTINEL_API_TLS_CERT_PATH"], "/run/api-tls/tls.crt")
@@ -217,33 +229,43 @@ class D4ComposeAndRelayTests(unittest.TestCase):
         self.assertEqual(production_config["scrape_configs"], [])
         self.assertIn("PROMETHEUS_CONFIG_HOST_FILE", self.services["prometheus"]["volumes"][0]["source"])
 
-    def test_relay_template_is_host_scoped_source_filtered_and_hardened(self):
-        template = (ROOT / "infra" / "systemd" / "sentinel-wazuh-indexer-relay.service.example").read_text(encoding="utf-8")
+    def test_local_relay_is_unix_socket_only_loopback_and_hardened(self):
+        template = (ROOT / "infra" / "systemd" / "sentinel-wazuh-local-relay.service.example").read_text(encoding="utf-8")
         for expected in (
-            "User=nobody", "Group=nogroup", "bind=@WAZUH_RELAY_GATEWAY@",
-            "range=@WAZUH_RELAY_API_IP@/32", "max-children=32", "TCP4:127.0.0.1:9200",
+            "User=sentinel-wazuh-relay", "Group=sentinel-wazuh-relay",
+            "RuntimeDirectoryMode=0750", "UMask=0007", "StandardOutput=null",
             "NoNewPrivileges=yes", "CapabilityBoundingSet=", "ProtectSystem=strict",
-            "RestrictAddressFamilies=AF_INET AF_UNIX", "StandardOutput=null",
+            "RestrictAddressFamilies=AF_UNIX AF_INET", "IPAddressDeny=any", "IPAddressAllow=127.0.0.1",
         ):
             self.assertIn(expected, template)
-        self.assertNotRegex(template, r"(?m)^ExecStart=.*\s-(?:v|d)(?:\s|$)")
         self.assertNotIn("0.0.0.0", template)
         self.assertNotIn("WAZUH_INDEXER_PASSWORD", template)
-        self.assertNotIn("TLS-LISTEN", template)
+        relay_code = (ROOT / "infra" / "systemd" / "sentinel_wazuh_local_relay.py").read_text(encoding="utf-8")
+        self.assertIn('socket.create_connection(("127.0.0.1", self.server.target_port)', relay_code)
+        self.assertIn("SOCKET_MODE = 0o660", relay_code)
+        self.assertIn("MAX_CONNECTIONS = 32", relay_code)
+        self.assertIn("stat.S_IMODE(directory.stat().st_mode) != 0o750", relay_code)
+        self.assertNotIn("logging", relay_code.lower())
 
     def test_environment_example_has_placeholders_not_real_wazuh_credentials(self):
         self.assertTrue(self.env["WAZUH_API_USERNAME"].startswith("REPLACE_WITH_"))
         self.assertTrue(self.env["WAZUH_API_PASSWORD"].startswith("REPLACE_WITH_"))
         self.assertTrue(self.env["WAZUH_INDEXER_USERNAME"].startswith("REPLACE_WITH_"))
         self.assertTrue(self.env["WAZUH_INDEXER_PASSWORD"].startswith("REPLACE_WITH_"))
-        self.assertRegex(self.env["WAZUH_RELAY_SUBNET"], r"^\d+\.\d+\.\d+\.\d+/\d+$")
+        subnet = ipaddress.ip_network(self.env["SENTINEL_WEB_API_SUBNET"])
+        gateway = ipaddress.ip_address(self.env["SENTINEL_WEB_API_GATEWAY"])
+        api_ip = ipaddress.ip_address(self.env["SENTINEL_API_CONTAINER_IP"])
+        self.assertIn(gateway, subnet)
+        self.assertIn(api_ip, subnet)
+        self.assertNotEqual(gateway, api_ip)
 
-    def test_compose_requires_audited_relay_network_values(self):
-        network = self.compose["networks"]["wazuh_relay"]["ipam"]["config"][0]
-        self.assertIn("${WAZUH_RELAY_SUBNET:?", network["subnet"])
-        self.assertIn("${WAZUH_RELAY_GATEWAY:?", network["gateway"])
-        self.assertIn("${WAZUH_RELAY_API_IP:?", self.services["api"]["networks"]["wazuh_relay"]["ipv4_address"])
-        self.assertIn("${WAZUH_RELAY_GATEWAY:?", self.services["api"]["extra_hosts"][0])
+    def test_compose_requires_audited_local_network_and_socket_values(self):
+        network = self.compose["networks"]["web_api"]["ipam"]["config"][0]
+        self.assertIn("${SENTINEL_WEB_API_SUBNET:?", network["subnet"])
+        self.assertIn("${SENTINEL_WEB_API_GATEWAY:?", network["gateway"])
+        self.assertIn("${SENTINEL_API_CONTAINER_IP:?", self.services["api"]["networks"]["web_api"]["ipv4_address"])
+        self.assertIn("${WAZUH_SOCKET_GID:?", self.services["api"]["group_add"][0])
+        self.assertFalse(any(key.startswith("WAZUH_RELAY_") for key in self.env))
 
     def test_api_dockerignore_excludes_tests_and_local_artifacts(self):
         dockerignore = (API_ROOT / ".dockerignore").read_text(encoding="utf-8")

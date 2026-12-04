@@ -53,7 +53,7 @@ class WazuhIndexerClientTests(unittest.TestCase):
     def client(self, handler):
         http = httpx.Client(transport=httpx.MockTransport(handler), timeout=0.2,
                             auth=IndexerBasicAuth("reader", "password"))
-        return WazuhIndexerClient("https://indexer.test:9200", "reader", "password", http=http), http
+        return WazuhIndexerClient("https://127.0.0.1:9200", "reader", "password", http=http), http
 
     def test_basic_auth_availability_and_tls_defaults(self):
         def handler(request):
@@ -63,24 +63,30 @@ class WazuhIndexerClientTests(unittest.TestCase):
         client, http = self.client(handler)
         self.assertEqual(client.availability()["version"]["number"], "7.10.2")
         http.close()
-        tls = WazuhIndexerClient("https://indexer.test:9200", "reader", "password")
+        tls = WazuhIndexerClient("https://127.0.0.1:9200", "reader", "password", uds_path="/tmp/indexer.sock")
         self.assertEqual(tls._http._transport._pool._ssl_context.verify_mode, ssl.CERT_REQUIRED)
         tls.close()
-        custom_ca = WazuhIndexerClient("https://indexer.test:9200", "reader", "password",
+        custom_ca = WazuhIndexerClient("https://127.0.0.1:9200", "reader", "password",
+                                        uds_path="/tmp/indexer.sock",
                                         verify=ssl.create_default_context(cafile=certifi.where()))
         self.assertEqual(custom_ca._http._transport._pool._ssl_context.verify_mode, ssl.CERT_REQUIRED)
         custom_ca.close()
 
     def test_rejects_http_and_tls_disabled(self):
         with self.assertRaises(ValueError):
-            WazuhIndexerClient("http://indexer.test:9200", "reader", "password")
+            WazuhIndexerClient("http://127.0.0.1:9200", "reader", "password")
         with self.assertRaises(ValueError):
-            WazuhIndexerClient("https://indexer.test:9200", "reader", "password", verify=False)
+            WazuhIndexerClient("https://127.0.0.1:9200", "reader", "password", verify=False)
+        unverified = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        unverified.check_hostname = False
+        unverified.verify_mode = ssl.CERT_NONE
+        with self.assertRaises(ValueError):
+            WazuhIndexerClient("https://127.0.0.1:9200", "reader", "password", verify=unverified)
 
     def test_from_settings_rejects_incomplete_endpoint_credentials(self):
         settings = SimpleNamespace(
-            wazuh_indexer_url="https://wazuh-indexer.sentinel.internal:19200",
-            wazuh_indexer_tls_name="wazuh-indexer.sentinel.internal",
+            wazuh_indexer_url="https://127.0.0.1:9200",
+            wazuh_indexer_socket_path="/run/wazuh-relay/wazuh-indexer.sock",
             wazuh_indexer_username="reader", wazuh_indexer_password="",
             wazuh_indexer_ca_bundle="", wazuh_indexer_timeout_seconds=10,
         )
@@ -89,8 +95,8 @@ class WazuhIndexerClientTests(unittest.TestCase):
 
     def test_from_settings_rejects_invalid_endpoint_before_http_client_creation(self):
         settings = SimpleNamespace(
-            wazuh_indexer_url="http://wazuh-indexer.sentinel.internal:19200",
-            wazuh_indexer_tls_name="wazuh-indexer.sentinel.internal",
+            wazuh_indexer_url="http://127.0.0.1:9200",
+            wazuh_indexer_socket_path="/run/wazuh-relay/wazuh-indexer.sock",
             wazuh_indexer_username="reader", wazuh_indexer_password="test-only",
             wazuh_indexer_ca_bundle="", wazuh_indexer_timeout_seconds=2,
         )
@@ -106,105 +112,22 @@ class WazuhIndexerClientTests(unittest.TestCase):
         with self.assertRaises(IndexerUnavailableError):
             client.availability()
         self.assertEqual(len(requests), 1)
-        self.assertEqual(str(requests[0].url), "https://indexer.test:9200/")
+        self.assertEqual(str(requests[0].url), "https://127.0.0.1:9200/")
         http.close()
 
-    def test_local_tls_validates_dns_san_trust_chain_and_hostname(self):
-        now = datetime.now(timezone.utc)
-        ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Sentinel D4 test CA")])
-        ca_cert = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name)
-                   .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
-                   .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=2))
-                   .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-                   .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
-                   .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False,
-                       key_encipherment=False, data_encipherment=False, key_agreement=False,
-                       key_cert_sign=True, crl_sign=True, encipher_only=None, decipher_only=None), critical=True)
-                   .sign(ca_key, hashes.SHA256()))
-        leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        dns_name = "wazuh-indexer.sentinel.internal"
-        leaf_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, dns_name)])
-        leaf_cert = (x509.CertificateBuilder().subject_name(leaf_name).issuer_name(ca_name)
-                     .public_key(leaf_key.public_key()).serial_number(x509.random_serial_number())
-                     .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=2))
-                     .add_extension(x509.SubjectAlternativeName([x509.DNSName(dns_name)]), critical=False)
-                     .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-                     .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
-                     .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
-                     .sign(ca_key, hashes.SHA256()))
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                body = json.dumps({"name": "local-test"}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-            def log_message(self, *_args):
-                pass
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            ca_path = root / "ca.pem"
-            key_path = root / "server-key.pem"
-            cert_path = root / "server.pem"
-            ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
-            key_path.write_bytes(leaf_key.private_bytes(serialization.Encoding.PEM,
-                serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
-            cert_path.write_bytes(leaf_cert.public_bytes(serialization.Encoding.PEM))
-            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-            server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            server_context.load_cert_chain(str(cert_path), str(key_path))
-            server.socket = server_context.wrap_socket(server.socket, server_side=True)
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            url = f"https://{dns_name}:{server.server_port}"
-            wrong_hostname_url = f"https://other-indexer.sentinel.internal:{server.server_port}"
-            original_getaddrinfo = socket.getaddrinfo
-
-            def resolve_test_names(host, port, *args, **kwargs):
-                if host in {dns_name, "other-indexer.sentinel.internal"}:
-                    return original_getaddrinfo("127.0.0.1", port, *args, **kwargs)
-                return original_getaddrinfo(host, port, *args, **kwargs)
-
-            def client_for(endpoint, ca_file=None):
-                verify = ssl.create_default_context(cafile=str(ca_file)) if ca_file else True
-                return WazuhIndexerClient(endpoint, "reader", "test-only", verify=verify,
-                                          timeout_seconds=2)
-            try:
-                untrusted = client_for(url)
-                try:
-                    self.assertEqual(untrusted._http._transport._pool._ssl_context.verify_mode, ssl.CERT_REQUIRED)
-                    with patch("socket.getaddrinfo", side_effect=resolve_test_names):
-                        with self.assertRaises(IndexerUnavailableError):
-                            untrusted.availability()
-                finally:
-                    untrusted.close()
-                trusted = client_for(url, ca_path)
-                try:
-                    context = trusted._http._transport._pool._ssl_context
-                    self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
-                    self.assertTrue(context.check_hostname)
-                    with patch("socket.getaddrinfo", side_effect=resolve_test_names):
-                        self.assertEqual(trusted.availability()["name"], "local-test")
-                finally:
-                    trusted.close()
-                wrong_host = client_for(wrong_hostname_url, ca_path)
-                try:
-                    context = wrong_host._http._transport._pool._ssl_context
-                    self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
-                    self.assertTrue(context.check_hostname)
-                    with patch("socket.getaddrinfo", side_effect=resolve_test_names):
-                        with self.assertRaises(IndexerUnavailableError):
-                            wrong_host.availability()
-                finally:
-                    wrong_host.close()
-            finally:
-                server.shutdown()
-                server.server_close()
-                thread.join(timeout=2)
+    def test_local_endpoint_requires_ip_identity_and_transport_keeps_tls(self):
+        client = WazuhIndexerClient(
+            "https://127.0.0.1:9200", "reader", "test-only",
+            uds_path="/run/wazuh-relay/wazuh-indexer.sock",
+        )
+        try:
+            context = client._http._transport._pool._ssl_context
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(context.check_hostname)
+            with self.assertRaises(ValueError):
+                WazuhIndexerClient("https://indexer.example.test:9200", "reader", "test-only")
+        finally:
+            client.close()
 
     def test_authentication_failure_connection_failure_timeout_and_http_errors(self):
         for status, expected in ((401, IndexerAuthenticationError), (403, IndexerAuthorizationError), (500, IndexerUnavailableError)):

@@ -10,11 +10,11 @@ Las variables PostgreSQL están disponibles sólo dentro del contenedor DB. No i
 
 El migrator PostgreSQL se usa mediante `docker compose --profile migrations run --rm migrator alembic upgrade head`. No desplegar credenciales migrator al servicio API. Para DDL ClickHouse aprobado, utilizar su identidad migrator de forma interactiva mediante config protegido/gestor de secretos; no pasar contraseñas como argumentos. La cuenta runtime no debe ganar CREATE/ALTER para resolver fallos.
 
-## Relay TCP Wazuh (preparación D4)
+## Relay Unix local Wazuh (D4.2; aún no instalado)
 
-El relay aún no se instaló en Ubuntu. Si se instala en una fase aprobada y falla, la recuperación inicial es retirar sólo el servicio relay y su regla firewall específica; Wazuh Indexer permanece en `127.0.0.1:9200` y no debe requerir cambio. Conserva el unit original, los valores auditados de red y evidencia del estado previo antes de instalar. Para volver atrás, detén/deshabilita el unit, elimina únicamente la regla exacta creada para gateway:19200 desde la IP API, retira el unit y recarga systemd; revierte la red dedicada/alias/mount CA de API y recrea sólo ese contenedor. No borres volúmenes, certificados, datos ni reglas globales. Procedimientos detallados y plantilla: [D4_PREPARATION.md](D4_PREPARATION.md).
+El checkout contiene `sentinel-wazuh-local-relay.service.example` y un relay TLS-passthrough por sockets Unix. Si se instala en una ventana aprobada y falla, detén/deshabilita únicamente ese unit y conserva el GID, certificados, bases, volúmenes y configuración Tailscale. Retira el bind mount UDS/GID del Compose sólo en un cambio controlado y recrea únicamente API; no retires la red/IPAM estática de `web_api` sin reemplazar antes la identidad TLS por otra alternativa validada. No hay regla firewall del relay que retirar y no se abrió puerto TCP relay.
 
-La preparación exige certificado Indexer con SAN DNS coincidente y CA confiable. Si una futura renovación TLS falla, restaura los archivos de certificado respaldados siguiendo el procedimiento Wazuh en ventana aprobada; no deshabilites la validación TLS ni sustituyas el bundle por uno no verificado.
+Wazuh Indexer debe permanecer en `127.0.0.1:9200`; Manager API no se modifica. No reemplaces certificados Wazuh ni deshabilites validación TLS. Ver procedimiento y permisos en [D4_PREPARATION.md](D4_PREPARATION.md).
 
 ## Principios
 
