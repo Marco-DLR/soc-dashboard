@@ -1,0 +1,22 @@
+[Unit]
+Description=Sentinel Security Agent
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+User=sentinel-agent
+Group=sentinel-agent
+Environment=SENTINEL_CONFIG=/etc/sentinel-agent/config.json
+ExecStart=/opt/sentinel-agent/venv/bin/python /opt/sentinel-agent/agent.py
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sentinel-agent
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,56 @@
+# Exclusively for disposable integration tests. Never reuse production settings here.
+services:
+  postgres-test:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: sentinel_test
+      POSTGRES_USER: sentinel_it_bootstrap
+      POSTGRES_PASSWORD: ${SENTINEL_IT_POSTGRES_BOOTSTRAP_PASSWORD:?Set a disposable integration bootstrap password}
+      SENTINEL_IT_POSTGRES_BOOTSTRAP_PASSWORD: ${SENTINEL_IT_POSTGRES_BOOTSTRAP_PASSWORD:?Set a disposable integration bootstrap password}
+      SENTINEL_DB_USER: sentinel_it
+      SENTINEL_DB_PASSWORD: ${SENTINEL_IT_POSTGRES_PASSWORD:?Set a disposable integration runtime password}
+      SENTINEL_MIGRATOR_USER: sentinel_it_migrator
+      SENTINEL_MIGRATOR_PASSWORD: ${SENTINEL_IT_POSTGRES_MIGRATOR_PASSWORD:?Set a disposable integration migrator password}
+    volumes:
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+      - ./infra/postgres/ops:/opt/sentinel-postgres-ops:ro
+    tmpfs:
+      - /var/lib/postgresql/data:mode=1777,size=512m
+    ports:
+      - "127.0.0.1:55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d sentinel_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [integration]
+
+  clickhouse-test:
+    image: clickhouse/clickhouse-server:24.8
+    environment:
+      CLICKHOUSE_DB: sentinel_test
+      CLICKHOUSE_USER: sentinel_it_bootstrap
+      CLICKHOUSE_PASSWORD: ${SENTINEL_IT_CLICKHOUSE_BOOTSTRAP_PASSWORD:?Set a disposable integration bootstrap password}
+      SENTINEL_CLICKHOUSE_USER: sentinel_it
+      SENTINEL_CLICKHOUSE_PASSWORD: ${SENTINEL_IT_CLICKHOUSE_PASSWORD:?Set a separate disposable integration runtime password}
+      SENTINEL_CLICKHOUSE_MIGRATOR_USER: sentinel_it_migrator
+      SENTINEL_CLICKHOUSE_MIGRATOR_PASSWORD: ${SENTINEL_IT_CLICKHOUSE_MIGRATOR_PASSWORD:?Set a disposable integration migrator password}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    tmpfs:
+      - /var/lib/clickhouse:mode=1777,size=1g
+    volumes:
+      - ./infra/clickhouse/init:/docker-entrypoint-initdb.d:ro
+      - ./infra/clickhouse/migrations:/opt/sentinel-clickhouse-migrations:ro
+    ports:
+      - "127.0.0.1:18124:8123"
+    healthcheck:
+      # Process liveness; integration client credentials are tested by the API/readiness test.
+      test: ["CMD-SHELL", "bash -ec 'exec 3<>/dev/tcp/127.0.0.1/8123; printf \"GET /ping HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n\" >&3; IFS= read -r status <&3; [[ \"$$status\" == *\"200 OK\"* ]]'"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks: [integration]
+
+networks:
+  integration:
+    internal: true

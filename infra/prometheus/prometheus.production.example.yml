@@ -1,0 +1,6 @@
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+scrape_configs: []
+# Production targets are intentionally unset. Add only verified exporter endpoints
+# and labels after the host, network path, and access policy have been approved.

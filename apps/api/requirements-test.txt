@@ -1,0 +1,6 @@
+-r requirements.txt
+-r ../../agents/sentinel-agent/requirements.txt
+httpx>=0.27,<1
+PyYAML>=6.0,<7
+cryptography==50.0.0
+argon2-cffi>=23.1,<26

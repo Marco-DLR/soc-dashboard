@@ -1,0 +1,5 @@
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+# Local default intentionally has no external targets configured.
+scrape_configs: []

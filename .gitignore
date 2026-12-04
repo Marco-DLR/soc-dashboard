@@ -1,0 +1,57 @@
+# Local settings and secrets; keep only the documented safe templates.
+.env*
+!.env.example
+secrets/
+**/secrets/
+
+# Python environments, bytecode, and test/lint output.
+.venv/
+.venv-*/
+venv/
+ENV/
+env/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.coverage
+.coverage.*
+htmlcov/
+
+# Node/Next.js build and test artifacts.
+node_modules/
+.next/
+out/
+dist/
+apps/web/coverage/
+apps/web/test-results/
+apps/web/.vitest/
+*.tsbuildinfo
+playwright-report/
+test-results/
+
+# Local databases, certificates, logs, and temporary files.
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.key
+*.p12
+*.pfx
+*.pem
+*.log
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+Thumbs.db
+.DS_Store
+
+# Wazuh CA material is provisioned externally; retain the usage note only.
+infra/wazuh-ca/*
+!infra/wazuh-ca/README.md

@@ -1,0 +1,16 @@
+* text=auto
+
+*.py text eol=lf
+*.sh text eol=lf
+*.sql text eol=lf
+*.toml text eol=lf
+*.ini text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+*.lock text eol=lf
+*.pem binary
+*.key binary
+*.p12 binary
+*.pfx binary
