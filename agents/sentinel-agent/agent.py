@@ -75,6 +75,9 @@ def validate_config(cfg):
         raise ValueError(f"max_batch_size must be an integer from 1 to {MAX_BATCH_SIZE}")
     if type(batch_size) is not int or not 1 <= batch_size <= server_batch_limit:
         raise ValueError("batch_size must be a positive integer no greater than max_batch_size")
+    max_batches_per_cycle = cfg.get("max_batches_per_cycle", 10)
+    if type(max_batches_per_cycle) is not int or not 1 <= max_batches_per_cycle <= 100:
+        raise ValueError("max_batches_per_cycle must be an integer from 1 to 100")
 
     state_db = cfg.get("state_db", "/var/lib/sentinel-agent/agent.db")
     if not isinstance(state_db, str) or not state_db or "\x00" in state_db or not Path(state_db).is_absolute():
@@ -225,39 +228,44 @@ class Agent:
 
     def flush(self):
         size = min(self.cfg.get("batch_size", 250), getattr(self, "_batch_size_hint", self.cfg.get("batch_size", 250)))
-        rows = self.db.execute("SELECT event_id,body,blocked FROM outbox ORDER BY id LIMIT ?", (self.cfg.get("batch_size", 250),)).fetchall()
-        if not rows:
-            return
-        if rows[0][2]:
-            return
+        max_batches = self.cfg.get("max_batches_per_cycle", 10)
+        acknowledged_batches = 0
 
-        pending = rows
-        while pending:
-            if pending[0][2]:
+        while acknowledged_batches < max_batches:
+            rows = self.db.execute(
+                "SELECT event_id,body,blocked FROM outbox ORDER BY id LIMIT ?", (size,)
+            ).fetchall()
+            if not rows or rows[0][2]:
                 return
-            batch = pending[:size]
-            response = self.post(self.base + "/api/v1/agents/events", headers=self.headers,
-                                 json={"events": [json.loads(row[1]) for row in batch]}, timeout=30)
-            if response.status_code == 413:
-                if len(batch) == 1:
-                    self.db.execute("UPDATE outbox SET blocked=1 WHERE event_id=?", (batch[0][0],))
-                    self.db.commit()
-                    raise AgentPayloadBlockedError(
-                        "A single event was rejected with HTTP 413; it remains in the outbox and blocks later events to preserve FIFO order"
-                    )
-                size = max(1, len(batch) // 2)
-                self._batch_size_hint = size
-                continue
 
-            response.raise_for_status()
-            acknowledgment = response.json()
-            if (not isinstance(acknowledgment, dict)
-                    or acknowledgment.get("status") != "accepted"
-                    or acknowledgment.get("accepted") != len(batch)):
-                raise requests.RequestException("API did not acknowledge the complete event batch")
-            self.db.executemany("DELETE FROM outbox WHERE event_id=?", [(row[0],) for row in batch])
-            self.db.commit()
-            pending = pending[len(batch):]
+            pending = rows
+            while pending and acknowledged_batches < max_batches:
+                if pending[0][2]:
+                    return
+                batch = pending[:size]
+                response = self.post(self.base + "/api/v1/agents/events", headers=self.headers,
+                                     json={"events": [json.loads(row[1]) for row in batch]}, timeout=30)
+                if response.status_code == 413:
+                    if len(batch) == 1:
+                        self.db.execute("UPDATE outbox SET blocked=1 WHERE event_id=?", (batch[0][0],))
+                        self.db.commit()
+                        raise AgentPayloadBlockedError(
+                            "A single event was rejected with HTTP 413; it remains in the outbox and blocks later events to preserve FIFO order"
+                        )
+                    size = max(1, len(batch) // 2)
+                    self._batch_size_hint = size
+                    continue
+
+                response.raise_for_status()
+                acknowledgment = response.json()
+                if (not isinstance(acknowledgment, dict)
+                        or acknowledgment.get("status") != "accepted"
+                        or acknowledgment.get("accepted") != len(batch)):
+                    raise requests.RequestException("API did not acknowledge the complete event batch")
+                self.db.executemany("DELETE FROM outbox WHERE event_id=?", [(row[0],) for row in batch])
+                self.db.commit()
+                acknowledged_batches += 1
+                pending = pending[len(batch):]
 
     def cycle(self):
         for src in self.cfg.get("sources", []):

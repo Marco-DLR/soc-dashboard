@@ -91,7 +91,7 @@ Instala Python 3.11+, crea usuario dedicado, e instala dependencias verificadas:
 python -m pip install --require-hashes -r agents/sentinel-agent/requirements.lock
 ```
 
-Usa `systemd/sentinel-agent.service` y `/etc/sentinel-agent/config.json` con propietario dedicado y permisos `0600`. Configura URL HTTPS privada proporcionada por Tailscale Serve, token único del agente, rutas JSONL absolutas, `state_db` absoluto y `batch_size` acorde con `MAX_BATCH_SIZE`.
+Usa `systemd/sentinel-agent.service` y `/etc/sentinel-agent/config.json` con propietario dedicado y permisos `0600`. Configura URL HTTPS privada proporcionada por Tailscale Serve, token único del agente, rutas JSONL absolutas, `state_db` absoluto y `batch_size` acorde con `MAX_BATCH_SIZE`. `max_batches_per_cycle` limita cuántos lotes confirmados se envían en cada ciclo (10 por defecto, de 1 a 100); el agente recolecta primero y luego procesa hasta ese límite, por lo que el envío acelerado no impide la siguiente recolección.
 
 El agente conserva en SQLite los eventos sin ACK. Ante HTTP 413 reduce el tamaño de lote; si un evento individual sigue siendo rechazado, lo conserva marcado y pausa FIFO hasta corregir límites y seguir [RECOVERY.md](docs/RECOVERY.md). No borres la cola ni saltes registros para recuperar.
 

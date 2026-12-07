@@ -160,7 +160,7 @@ En `.env`: `MAX_BATCH_SIZE` (1,000 por defecto, máximo 10,000), `MAX_REQUEST_BO
 
 Para Wazuh, define `WAZUH_API_URL`, `WAZUH_API_USERNAME`, `WAZUH_API_PASSWORD`, y opcionalmente `WAZUH_API_CA_BUNDLE` y `WAZUH_API_TIMEOUT_SECONDS`; detalles y ejemplo en `docs/SECURITY.md`. Las pruebas usan mocks: no prueban conectividad ni validez de certificado del host real.
 
-En agente: `interval_seconds` 1–3,600; `batch_size` entre 1 y `max_batch_size`; `max_outbox_bytes` 64 KiB–4 GiB, con 256 MiB por defecto. Al llenarse, el agente conserva la cola/cursor y aún intenta enviar eventos confirmables.
+En agente: `interval_seconds` 1–3,600; `batch_size` entre 1 y `max_batch_size`; `max_batches_per_cycle` de 1 a 100 (10 por defecto); `max_outbox_bytes` 64 KiB–4 GiB, con 256 MiB por defecto. Cada ciclo recolecta primero y después puede enviar hasta `batch_size × max_batches_per_cycle` eventos, siempre en lotes confirmados por ACK. Al llenarse, el agente conserva la cola/cursor y aún intenta enviar eventos confirmables. Este límite no impide crecimiento si la API no está disponible o la entrada supera sostenidamente el ritmo de envío.
 
 HTTP sólo se permite para loopback con `allow_insecure_localhost: true`; TLS remoto verifica certificados y rechaza redirecciones.
 
@@ -367,3 +367,10 @@ La interfaz omite email, IP y user-agent porque el modelo vigente no los conserv
 | Suite backend `python -m unittest discover -s tests -q` | **165 ejecutadas, 164 aprobadas, 1 omitida** | Windows local, SQLite temporal y mocks | Alembic temporal llegó a `20261203_0005`; no hubo nuevas operaciones de upgrade. La omitida requiere PostgreSQL/ClickHouse aislados. |
 | `docker compose --env-file .env.example config --quiet` | **Aprobado** | Compose local, validación estática | No inicia servicios, no necesita daemon y no valida permisos reales del socket/host. |
 | Pruebas UDS reales en Linux/Ubuntu | **Pendiente** | No ejecutada | Debe verificar TLS/SNI/hostname a través del relay y permisos del bind mount; no se accedió al host de producción. |
+
+### 2026-12-07 — drenaje acotado del Outbox del agente
+
+- `tests.test_agent_jsonl`: **22 aprobadas**. Incluye recolección durante backlog, envío de múltiples lotes ACK-confirmados con límite por ciclo, cursor inode/offset, timestamp original, reintentos, ACK y HTTP 413.
+- Suite backend completa: **166 ejecutadas: 163 aprobadas, 2 fallidas y 1 omitida**. Los dos fallos están en `test_d4_configuration.py` y no tocan el agente: una prueba espera publicación sólo en loopback, mientras el `docker-compose.yml` actual publica web en `192.168.1.69`; otra espera que `web` sólo use `web_api`, mientras Compose también conecta `web_ingress`. No se modificó Compose por estar fuera del alcance de este cambio.
+- `compileall` de `agents/sentinel-agent/agent.py` y `tests/test_agent_jsonl.py`: aprobado.
+- No se inició Compose ni se accedió a una base SQLite real.

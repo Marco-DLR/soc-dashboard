@@ -165,6 +165,8 @@ class AgentSecurityReliabilityTests(unittest.TestCase):
             ({"interval_seconds": 0}, "interval_seconds"),
             ({"batch_size": 0}, "batch_size"),
             ({"batch_size": 4, "max_batch_size": 2}, "batch_size"),
+            ({"max_batches_per_cycle": 0}, "max_batches_per_cycle"),
+            ({"max_batches_per_cycle": True}, "max_batches_per_cycle"),
             ({"state_db": "relative.db"}, "state_db"),
             ({"state_db": str(Path(self.root))}, "file, not a directory"),
             ({"token": "short"}, "token"),
@@ -216,6 +218,39 @@ class AgentSecurityReliabilityTests(unittest.TestCase):
         capped.heartbeat.assert_called_once_with()
         self.assertEqual(capped.db.execute("SELECT event_id FROM outbox").fetchall(), [("already-queued",)])
         capped.db.close()
+
+    def test_cycle_collects_new_logs_and_flushes_multiple_bounded_batches(self):
+        source_path = self.root / "pending-and-new.jsonl"
+        original_time = "2026-01-01T00:00:00Z"
+        source_path.write_text(json.dumps({"event_type": "new-log", "timestamp": original_time}) + "\n")
+        agent = Agent({**self.cfg, "batch_size": 1, "max_batches_per_cycle": 2,
+                       "state_db": str(self.root / "bounded-drain.sqlite"),
+                       "sources": [{"name": "auth", "path": str(source_path), "format": "jsonl"}]})
+        for number in range(4):
+            agent.enqueue({"event_id": f"queued-{number}", "payload": {"n": number}})
+        accepted = Mock()
+        accepted.status_code = 200
+        accepted.raise_for_status.return_value = None
+        accepted.json.return_value = {"status": "accepted", "accepted": 1}
+        agent.http.post = Mock(return_value=accepted)
+        agent.heartbeat = Mock()
+
+        try:
+            agent.cycle()
+
+            sent_ids = [call.kwargs["json"]["events"][0]["event_id"]
+                        for call in agent.http.post.call_args_list]
+            remaining = agent.db.execute("SELECT event_id,body FROM outbox ORDER BY id").fetchall()
+            self.assertEqual(sent_ids, ["queued-0", "queued-1"])
+            self.assertEqual(len(remaining), 3)
+            self.assertEqual([row[0] for row in remaining[:2]], ["queued-2", "queued-3"])
+            newly_collected = json.loads(remaining[2][1])
+            self.assertEqual(newly_collected["event_type"], "new-log")
+            self.assertEqual(newly_collected["event_time"], original_time)
+            cursor = agent.db.execute("SELECT inode,offset FROM cursors WHERE source='auth'").fetchone()
+            self.assertEqual(cursor, (source_path.stat().st_ino, source_path.stat().st_size))
+        finally:
+            agent.db.close()
 
     def test_outbox_persists_and_only_acknowledges_successful_flush(self):
         self.agent.enqueue({"event_id": "retry-event", "payload": {"n": 1}})
