@@ -24,4 +24,4 @@ CREATE TABLE IF NOT EXISTS security_events
 ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY toYYYYMM(event_time)
 ORDER BY (server_id, source, event_time, event_id)
-TTL event_time + INTERVAL 365 DAY;
+TTL toDateTime(event_time, 'UTC') + INTERVAL 365 DAY;

@@ -5,6 +5,7 @@ secrets/
 **/secrets/
 
 # Python environments, bytecode, and test/lint output.
+secrets/
 .venv/
 .venv-*/
 venv/
